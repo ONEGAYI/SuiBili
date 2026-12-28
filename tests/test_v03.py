@@ -19,7 +19,7 @@ def test_media_codes_and_trace(tmp_path):
         "MEDIA_FAILED",
         "MEDIA_TIMEOUT",
         "MEDIA_OUTPUT_ERROR",
-        "asr_model_not_ready",
+        "asr_provider_unknown",
         "asr_unsafe_path",
         "asr_disabled",
     ):
@@ -89,20 +89,27 @@ def fake_pipeline(isolated, monkeypatch):
     settings = asr.AsrConfig.model_validate(
         {
             "enabled": True,
-            "preferred": "fixture",
-            "providers": {"fixture": {"type": "local_cli", "executable": "/mock/engine"}},
+            "default": "fixture",
+            "providers": {
+                name: {"type": "cli", "executable": "/mock/engine"} for name in ("fixture", "other")
+            },
         }
     )
     monkeypatch.setattr(asr, "load_config", lambda path: settings)
     backend = AsyncMock()
-    backend.transcribe.return_value = asr.Recognition(
-        language="zh",
-        segments=(
-            asr.Segment(start_ms=100, end_ms=500, text="测试"),
-            asr.Segment(start_ms=900, end_ms=1020, text="末尾"),
-        ),
-    )
-    monkeypatch.setattr(asr, "build_backends", lambda config: {"fixture": backend})
+
+    async def reply(config, audio, **kwargs):
+        return asr.Transcript(
+            provider=config.default,
+            language="zh",
+            segments=(
+                asr.Segment(start_ms=100, end_ms=500, text="测试"),
+                asr.Segment(start_ms=900, end_ms=1020, text="末尾"),
+            ),
+        )
+
+    backend.transcribe.side_effect = reply
+    monkeypatch.setattr(asr, "transcribe", backend.transcribe)
     return meta, data, backend
 
 
@@ -139,9 +146,24 @@ async def test_local_timeline_offset_once_and_private_cleanup(fake_pipeline, mon
     assert result["page"] == 2 and "mid" not in result
     assert data.await_args.kwargs["audio"] and not data.await_args.kwargs["video"]
     assert backend.transcribe.await_count == 1
-    assert not backend.transcribe.await_args.args[0].exists()
+    assert not backend.transcribe.await_args.args[1].exists()
     if force:
         check.assert_not_awaited()
+
+
+async def test_one_request_selection_keeps_default_and_force_gate(fake_pipeline, monkeypatch):
+    from suibili import reading
+
+    meta, _, backend = fake_pipeline
+    monkeypatch.setattr(
+        reading, "extract", AsyncMock(return_value={**meta, "subtitle_status": "available"})
+    )
+    assert (await app.transcribe("av42", provider="other"))["skipped"]
+    backend.transcribe.assert_not_awaited()
+    assert (await app.transcribe("av42", provider="other", force=True, duration_ms=1000))[
+        "provider"
+    ] == "other"
+    assert (await app.transcribe("av42", force=True, duration_ms=1000))["provider"] == "fixture"
 
 
 async def test_storyboard_fetches_only_video_preserves_timestamps(fake_pipeline):

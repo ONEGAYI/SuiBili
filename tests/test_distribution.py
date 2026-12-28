@@ -12,6 +12,8 @@ def test_package_entrypoints_and_scope():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert data["project"]["name"] == "suibili"
     assert data["project"]["version"] == __version__
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert [p["version"] for p in lock["package"] if p["name"] == "suibili"] == [__version__]
     assert "pillow>=10.1" in data["project"]["dependencies"]
     assert data["project"]["scripts"] == {
         "suibili": "suibili.cli:main",

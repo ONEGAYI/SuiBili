@@ -1,4 +1,4 @@
-"""Trusted, local ASR configuration. Parsing never probes a model or connects."""
+"""Trusted provider registry. Reading a configuration never starts a provider."""
 
 import tomllib
 from ipaddress import ip_address
@@ -20,73 +20,69 @@ from pydantic import (
 from suibili.contracts import SuiError
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
-Route = Literal["disabled", "local_only", "cloud_only", "prefer_local", "prefer_cloud"]
 
 
 class _Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-    adapter: Name | None = None
-    model: str | None = None
     timeout_sec: StrictInt = Field(default=600, gt=0)
+    # Optional exact assertions on the response, never copied into the transcript.
+    expect: dict[Name, str] = Field(default_factory=dict)
 
 
 class LocalCli(_Settings):
-    type: Literal["local_cli"]
+    type: Literal["cli"]
     executable: str
-    device: str | None = None
-    model_ready: StrictBool = False
+    args: tuple[str, ...] = ("{audio}",)
 
     @field_validator("executable")
     @classmethod
     def check_executable(cls, value: str) -> str:
-        absolute = PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute()
-        if not absolute or value.replace("\\", "/").startswith("//") or "\0" in value:
-            raise ValueError("expected local absolute path")
+        windows = PureWindowsPath(value)
+        absolute = windows.is_absolute() or PurePosixPath(value).is_absolute()
+        if (
+            not absolute
+            or value.replace("\\", "/").startswith("//")
+            or "\0" in value
+            or windows.suffix.lower() in {".bat", ".cmd"}
+        ):
+            raise ValueError("expected a local executable")
         return value
 
-    @property
-    def local(self) -> bool:
-        return True
-
-
-def _is_loopback(endpoint: str) -> bool:
-    # Only literal loopback addresses are local. Never infer trust from DNS or a LAN range.
-    parts = urlsplit(endpoint)
-    if (
-        parts.scheme not in ("http", "https")
-        or not parts.hostname
-        or parts.username is not None
-        or parts.port == 0
-        or any(c in endpoint for c in ("?", "#", "\\"))
-        or any(c.isspace() or not c.isprintable() for c in endpoint)
-        or "%" in parts.netloc
-    ):
-        raise ValueError("invalid endpoint")
-    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    port = f":{parts.port}" if parts.port is not None else ""
-    if parts.netloc.lower() != host + port:
-        raise ValueError("non-canonical endpoint authority")
-    try:
-        return ip_address(parts.hostname).is_loopback
-    except ValueError:
-        return False
+    @field_validator("args")
+    @classmethod
+    def check_arguments(cls, args: tuple[str, ...]) -> tuple[str, ...]:
+        if args.count("{audio}") != 1 or any(
+            "\0" in a or ("{audio}" in a and a != "{audio}") for a in args
+        ):
+            raise ValueError("expected one standalone audio argument")
+        return args
 
 
 class HttpService(_Settings):
     type: Literal["http"]
-    protocol: Name
     endpoint: str
-    credential_ref: Name | None = None
+    fields: dict[Name, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def secure_transport(self) -> Self:
-        if not self.local and urlsplit(self.endpoint).scheme != "https":
-            raise ValueError("non-loopback services require HTTPS")
+    def validate_endpoint(self) -> Self:
+        # A local service is explicitly registered by address, never discovered via DNS.
+        url = urlsplit(self.endpoint)
+        if (
+            url.scheme not in ("http", "https")
+            or not url.hostname
+            or url.username is not None
+            or url.port == 0
+            or any(c in self.endpoint for c in ("?", "#", "\\"))
+            or any(c.isspace() or not c.isprintable() for c in self.endpoint)
+            or "%" in url.netloc
+            or "file" in self.fields
+        ):
+            raise ValueError("invalid transcription endpoint")
+        host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+        port = f":{url.port}" if url.port is not None else ""
+        if url.netloc.lower() != host + port or not ip_address(url.hostname).is_loopback:
+            raise ValueError("expected a loopback IP")
         return self
-
-    @property
-    def local(self) -> bool:
-        return _is_loopback(self.endpoint)
 
 
 ProviderConfig = Annotated[LocalCli | HttpService, Field(discriminator="type")]
@@ -96,34 +92,24 @@ class AsrConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     enabled: StrictBool = False
     trigger: Literal["when_no_subtitles", "always"] = "when_no_subtitles"
-    route: Route = "local_only"
-    preferred: Name | None = None
-    fallback: tuple[Name, ...] = ()
-    allow_cross_domain: StrictBool = False
+    default: Name | None = None
     providers: dict[Name, ProviderConfig] = Field(default_factory=dict)
 
-    @property
-    def active(self) -> bool:
-        return self.enabled and self.route != "disabled"
-
     @model_validator(mode="after")
-    def validate_route(self) -> Self:
-        if self.preferred is None:
-            if self.active or self.fallback:
-                raise ValueError("missing preferred provider")
-            return self
-        names = (self.preferred, *self.fallback)
-        if len(set(names)) != len(names) or not self.providers.keys() >= set(names):
-            raise ValueError("unknown or duplicate provider")
-        if self.route == "disabled":
-            return self
-        local = self.route in ("local_only", "prefer_local")
-        if self.providers[self.preferred].local != local:
-            raise ValueError("preferred provider does not match route")
-        if self.route.endswith("_only") or not self.allow_cross_domain:
-            if any(self.providers[name].local != local for name in self.fallback):
-                raise ValueError("route forbids cross-domain fallback")
+    def check_default(self) -> Self:
+        if self.default is not None and self.default not in self.providers:
+            raise ValueError("unknown default")
+        if self.enabled and self.default is None:
+            raise ValueError("missing default")
         return self
+
+    def select(self, name: str | None) -> Self:
+        """Apply an explicit alias to this request without mutating the registry."""
+        if name is None:
+            return self
+        if not isinstance(name, str) or name not in self.providers:
+            raise SuiError("asr_provider_unknown")
+        return self.model_copy(update={"default": name})
 
 
 def load_config(path: Path | None = None) -> AsrConfig:
@@ -146,12 +132,12 @@ def load_config(path: Path | None = None) -> AsrConfig:
         raise SuiError("asr_config_invalid") from None
 
 
-def describe(config: AsrConfig) -> dict:
-    """Safe for CLI and MCP diagnostics; never include aliases, paths or credentials."""
-    return {
-        "enabled": config.active,
-        "route": config.route,
+def describe(config: AsrConfig, *, show_names: bool = False) -> dict:
+    info = {
+        "enabled": config.enabled,
         "trigger": config.trigger,
-        "allow_cross_domain": config.allow_cross_domain,
         "provider_count": len(config.providers),
     }
+    if show_names:
+        info.update(default=config.default, providers=list(config.providers))
+    return info

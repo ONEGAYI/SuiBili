@@ -1,20 +1,17 @@
-"""Public interface for the SuiBili ASR pipeline."""
+"""ASR registration, selection and normalized transcripts."""
 
-from .backends import build_backends
 from .config import AsrConfig, HttpService, LocalCli, ProviderConfig, describe, load_config
-from .router import Backend, BackendUnavailable, Recognition, Segment, Transcript, transcribe
+from .providers import transcribe
+from .result import Recognition, Segment, Transcript
 
 __all__ = [
     "AsrConfig",
-    "Backend",
-    "BackendUnavailable",
     "HttpService",
     "LocalCli",
     "ProviderConfig",
     "Recognition",
     "Segment",
     "Transcript",
-    "build_backends",
     "describe",
     "load_config",
     "transcribe",

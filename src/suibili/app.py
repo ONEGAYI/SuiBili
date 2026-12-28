@@ -74,9 +74,8 @@ async def doctor() -> Result:
         "version": __version__,
         "log_retention_days": diagnostics.RETENTION_DAYS,
         "session_store": "windows_dpapi" if os.name == "nt" else "unsupported",
-        "asr": asr.describe(settings),
+        "asr": asr.describe(settings, show_names=_permitted("asr")),
         "asr_engines_installed_by_suibili": False,
-        "asr_adapters": len(asr.build_backends(settings)),
         "media": {"ffmpeg": bool(shutil.which("ffmpeg")), "yt_dlp": bool(shutil.which("yt-dlp"))},
     }
 
@@ -86,11 +85,23 @@ def _settings() -> asr.AsrConfig:
     return asr.load_config(path if path.exists() else None)
 
 
+def _permitted(scope: str) -> bool:
+    return not diagnostics.is_mcp() or scope in {
+        s.strip() for s in os.environ.get("SUIBILI_MCP_ACCESS", "").split(",")
+    }
+
+
 def _grant(scope: str) -> None:
-    if diagnostics.is_mcp():
-        grants = {s.strip() for s in os.environ.get("SUIBILI_MCP_ACCESS", "").split(",")}
-        if scope not in grants:
-            raise SuiError("ACCESS_DENIED")
+    if not _permitted(scope):
+        raise SuiError("ACCESS_DENIED")
+
+
+def _optional_asr(enabled: bool, provider: str | None) -> asr.AsrConfig | None:
+    if not enabled:
+        if provider is not None:
+            raise SuiError("INVALID_REQUEST")
+        return None
+    return _settings().select(provider)
 
 
 async def _access(scope: str) -> tuple[Session, dict[str, str]]:
@@ -171,6 +182,7 @@ async def media(
     query: str | None = None,
     terms: list[str] | None = None,
     asr_fallback: bool = False,
+    provider: str | None = None,
     **options,
 ) -> Result:
     _grant("media")
@@ -181,7 +193,7 @@ async def media(
         from .media import smart
 
         smart.validate(options, query, terms)
-        settings = _settings() if asr_fallback else None
+        settings = _optional_asr(asr_fallback, provider)
         return await smart.capture(
             await _content(account),
             url,
@@ -191,7 +203,7 @@ async def media(
             config=settings,
             **options,
         )
-    if query is not None or terms is not None or asr_fallback:
+    if query is not None or terms is not None or asr_fallback or provider is not None:
         raise SuiError("INVALID_REQUEST")
     from .media.pipeline import capture
 
@@ -199,14 +211,17 @@ async def media(
 
 
 @public
-async def transcribe(url: str, *, account: bool = False, force: bool = False, **options) -> Result:
+async def transcribe(
+    url: str, *, account: bool = False, force: bool = False, provider: str | None = None, **options
+) -> Result:
     _grant("asr")
     check_resolver(options.get("resolver", "native"), account=account)
     if force and diagnostics.is_mcp():
         raise SuiError("ACCESS_DENIED")
     settings = _settings()
-    if not settings.active:
+    if not settings.enabled:
         raise SuiError("asr_disabled")
+    settings = settings.select(provider)
     from .media.pipeline import recognize
 
     return await recognize(await _content(account), url, home(), settings, force=force, **options)
@@ -237,6 +252,7 @@ async def note(
     lead: str = "",
     points: list[str] | None = None,
     asr_fallback: bool = False,
+    provider: str | None = None,
 ) -> Result:
     _grant("notes")
     if frames or timestamps_ms is not None:
@@ -251,7 +267,7 @@ async def note(
     annotations = service.validate(
         start_ms, duration_ms, frames, count, timestamps_ms, lead, points, asr_fallback
     )
-    settings = _settings() if asr_fallback else None
+    settings = _optional_asr(asr_fallback, provider)
     if account:
         auth, cookies = await _access("content")
         ticket = cookies["SESSDATA"]

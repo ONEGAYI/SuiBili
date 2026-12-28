@@ -162,8 +162,9 @@ def make_server() -> FastMCP:
         query: str | None = None,
         terms: list[str] | None = None,
         asr_fallback: bool = False,
+        provider: str | None = None,
     ) -> app.Result:
-        """需 media 授权。smart 去重并核对字幕和画面；query 引导，terms 仅核词。asr_fallback 另需 asr 授权。时间为原片毫秒。"""
+        """需 media 授权。smart 去重并核对字幕和画面；query 引导，terms 仅核词。asr_fallback 另需 asr 授权，provider 仅指定本次已注册名称。时间为原片毫秒。"""
         with diagnostics.mcp_call():
             return await app.media(
                 url,
@@ -176,6 +177,7 @@ def make_server() -> FastMCP:
                 query=query,
                 terms=terms,
                 asr_fallback=asr_fallback,
+                provider=provider,
             )
 
     @server.tool(annotations=remote)
@@ -184,11 +186,12 @@ def make_server() -> FastMCP:
         start_ms: int = 0,
         duration_ms: int = 60000,
         account: bool = False,
+        provider: str | None = None,
     ) -> app.Result:
-        """需 asr 授权。按本机策略把最多 10 分钟音频转为绝对时间轴。已跳过时请读取 subtitle_status。"""
+        """需 asr 授权。最多 10 分钟，原片时间轴。provider 省略用默认值；只能按用户要求指定 bili_doctor 列出的名称，失败不改用其他服务。"""
         with diagnostics.mcp_call():
             return await app.transcribe(
-                url, start_ms=start_ms, duration_ms=duration_ms, account=account
+                url, start_ms=start_ms, duration_ms=duration_ms, account=account, provider=provider
             )
 
     @server.tool(
@@ -205,8 +208,9 @@ def make_server() -> FastMCP:
         lead: str = "",
         points: list[str] | None = None,
         asr_fallback: bool = False,
+        provider: str | None = None,
     ) -> app.Result:
-        """需 notes 授权。在本机笔记区新建 Markdown 并建索引；同范围不覆盖。frames 智能选帧或 timestamps_ms 手选，另需 media。points 形如 12000=批注。account 需 content，asr_fallback 需 asr。"""
+        """需 notes 授权。在本机笔记区新建 Markdown 并建索引；同范围不覆盖。frames 智能选帧或 timestamps_ms 手选，另需 media。points 形如 12000=批注。account 需 content，asr_fallback 需 asr，provider 仅指定本次已注册名称。"""
         with diagnostics.mcp_call():
             return await app.note(
                 url,
@@ -219,6 +223,7 @@ def make_server() -> FastMCP:
                 lead=lead,
                 points=points,
                 asr_fallback=asr_fallback,
+                provider=provider,
             )
 
     @server.tool(annotations=offline)

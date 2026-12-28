@@ -105,6 +105,9 @@ def _media_commands(actions) -> None:
     speech = actions.add_parser("transcribe", help="按本机配置识别一段语音，默认 60 秒")
     speech.add_argument("--force", action="store_true", help="本次即使有字幕也转写，不改变后端权限")
     for command in (media, speech):
+        command.add_argument(
+            "--provider", metavar="NAME", help="本次转写使用的已注册名称；smart 仍需 --asr-fallback"
+        )
         command.add_argument("url", help="BV/av 或视频链接，保留分 P")
         command.add_argument(
             "--account", action="store_true", help="显式使用当前登录态（仅原生解析）"
@@ -140,7 +143,10 @@ def _note_commands(actions) -> None:
         metavar="MS=批注",
         help="可重复，如 12000=标题｜正文",
     )
-    note.add_argument("--asr-fallback", action="store_true", help="仅确认无字幕时使用本地识别")
+    note.add_argument("--asr-fallback", action="store_true", help="仅确认无字幕时使用语音识别")
+    note.add_argument(
+        "--provider", metavar="NAME", help="本次使用的已注册名称，须配合 --asr-fallback"
+    )
     find = actions.add_parser("find", help="离线检索已导出的笔记、字幕和截图正文")
     find.add_argument("query", help="中文或其他字面短语")
     find.add_argument("--limit", type=int, default=10, help="结果数 1–50")

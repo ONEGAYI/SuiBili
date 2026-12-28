@@ -1,32 +1,17 @@
-# V0.3 已有 SenseVoiceDesktop 适配器。示例默认关闭，须先确认模型已在本机就绪。
+# 只注册你信任的服务。调整路径、参数或本机服务地址后再开启。
 [asr]
 enabled = false
 trigger = "when_no_subtitles"
-route = "local_only"
-preferred = "desktop"
-fallback = []
-allow_cross_domain = false
+default = "desktop"
 
 [asr.providers.desktop]
-type = "local_cli"
-adapter = "sensevoice_desktop"
-executable = "D:/Tools/Speech/sense-voice-desktop.bat"
-model = "iic/SenseVoiceSmall"
-model_ready = false
-device = "cpu"
+type = "cli"
+executable = "D:/Tools/Speech/transcriber.exe"
+args = ["recognize", "{audio}", "--json"]
 timeout_sec = 600
 
-# 以下仅演示未来服务的配置结构，未注册适配器，不会随本地失败而调用。
-[asr.providers.loop]
+[asr.providers.studio]
 type = "http"
-endpoint = "http://127.0.0.1:9100"
-protocol = "speech_v1"
-timeout_sec = 120
-
-[asr.providers.remote]
-type = "http"
-endpoint = "https://transcribe.example.org/v1"
-protocol = "openai_compatible"
-model = "example"
-credential_ref = "suibili-asr-cloud"
-timeout_sec = 120
+endpoint = "http://127.0.0.1:9100/v1/audio/transcriptions"
+fields = { response_format = "verbose_json" }
+timeout_sec = 600

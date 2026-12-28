@@ -84,11 +84,11 @@ async def _signals(
 
 
 async def _voice(
-    streams: dict, job: Path, config: asr.AsrConfig, backends: dict, start: int, end: int
+    streams: dict, job: Path, config: asr.AsrConfig, start: int, end: int
 ) -> tuple[list[dict], str]:
     audio = await render(streams, job, mode="audio", timestamps_ms=[], start_ms=start, end_ms=end)
     diagnostics.stage("asr")
-    result = await asr.transcribe(config, audio["paths"][0], backends, has_subtitles=False)
+    result = await asr.transcribe(config, audio["paths"][0], has_subtitles=False)
     if result is None:
         raise SuiError("asr_disabled")
     return absolute_cues(result, start, end), result.language
@@ -129,12 +129,8 @@ async def analyze(
     data = {"signals": signals, "bytes_received": 0, "frames": []}
     if not video and not voice:
         return Analysis(data, cues, language, [], [])
-    if voice:
-        if not config.active:
-            raise SuiError("asr_disabled")
-        backends = asr.build_backends(config)
-        if config.preferred not in backends:
-            raise SuiError("asr_backend_missing")
+    if voice and not config.enabled:
+        raise SuiError("asr_disabled")
 
     streams = await fetch_streams(
         api,
@@ -149,7 +145,8 @@ async def analyze(
     )
     data["bytes_received"] = streams["bytes_received"]
     if voice:
-        cues, language = await _voice(streams, job, config, backends, start_ms, end)
+        cues, language = await _voice(streams, job, config, start_ms, end)
+        signals["asr_provider"] = config.default
         signals["subtitle_source"] = "asr"
     if not video:
         return Analysis(data, cues, language, [], [])

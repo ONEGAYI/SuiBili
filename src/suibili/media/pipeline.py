@@ -151,7 +151,7 @@ async def recognize(
     force: bool = False,
     resolver: str = "native",
 ) -> dict:
-    if not config.active:
+    if not config.enabled:
         raise SuiError("asr_disabled")
     if force:
         config = config.model_copy(update={"trigger": "always"})
@@ -165,9 +165,6 @@ async def recognize(
                 "subtitle_status": check["subtitle_status"],
             }
         url = check.get("url", url)
-    backends = asr.build_backends(config)
-    if config.preferred not in backends:
-        raise SuiError("asr_backend_missing")
     info = await api.detail(url)
     if check and _identity(info) != _identity(check):
         raise SuiError("BAD_RESPONSE")
@@ -187,7 +184,7 @@ async def recognize(
             )
             diagnostics.stage("asr")
             transcript = await asr.transcribe(
-                config, audio["paths"][0], backends, has_subtitles=False if check else None
+                config, audio["paths"][0], has_subtitles=False if check else None
             )
     except OSError:
         raise SuiError("MEDIA_OUTPUT_ERROR") from None

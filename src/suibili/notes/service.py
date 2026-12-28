@@ -211,6 +211,8 @@ async def export(
             await verify()
             result = _publish(root, doc, images, existing=False)
             if result["created"]:
+                if "asr_provider" in analysis.data["signals"]:
+                    result["asr_provider"] = analysis.data["signals"]["asr_provider"]
                 result.update(
                     bytes_received=analysis.data["bytes_received"],
                     subtitle_status=analysis.data["signals"]["subtitle_status"],
