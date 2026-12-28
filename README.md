@@ -1,117 +1,169 @@
-# agy-bili
+# SuiBili
 
-**100% Read-Only, Transcript-First Bilibili Reader Plugin & MCP Server for Google Antigravity, Claude Code, and Codex**
+![SuiBili：记得一个词，就能找回那一秒。右侧是能跳到 02:14 的图文笔记。](docs/images/hero.jpg)
 
-[![CI](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml/badge.svg)](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/HFZL4444/agy-bili)](https://github.com/HFZL4444/agy-bili/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+**不用再沿着进度条，一页一页找课件。**
 
-English | [简体中文](README.zh-CN.md)
+SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回到原片；以后只记得一句话、一个图里的术语，也能在本地查找。可以直接用命令行，也可以交给 Codex 等 AI 助手。
 
-![agy-bili Transcript-First Pipeline](docs/architecture.svg)
+[看效果](#demo) · [让 AI 做笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md)
 
-Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits three walls: logged-out browser players cap playback at 30 seconds and hide recent comments, overseas VPN proxies trigger Bilibili `-352` / `-412` rate limits, and feeding raw video burns huge multimodal token quotas.
+<a id="demo"></a>
 
-`agy-bili` solves all three with a **Transcript First, On-Demand Vision** architecture inspired by `dsh-bilibili`, built natively for **Google Antigravity** (and standard MCP clients) in Python:
+## 字幕里没有的词，也能在图里找到
 
-- **Direct-First Proxy Resilience**: Connects directly to Bilibili endpoints (`trust_env=False`) and strips proxy env vars from FFmpeg stream fetches by default so keeping Clash/VPN on for AI models won't trigger Bilibili overseas-IP throttling. Override anytime with `AGY_BILI_PROXY=system` or `AGY_BILI_PROXY=http://127.0.0.1:7897`.
-- **Scan Once, Stay Signed In**: Local Bilibili Web QR login stores `SESSDATA`, `bili_jct`, and `refresh_token` (`ac_time_value`) locally in `~/.agy-bili/login-state.json` and automatically performs RSA-OAEP-SHA256 `cookie/refresh` rotation before cookies expire—no F12 cookie hunting and no repeated scans.
-- **Official AI Summary + Cursor-Paged Subtitles (`bili_extract`)**: Resolves `b23.tv` short links, mobile share text, `BV`/`av` IDs, and `?p=2` multi-part videos; returns Bilibili's official WBI-signed AI outline (`ai_summary`), chapters, and CC/AI subtitles with `overview`, `cursor` paging, `at_time` windows, `lang` selection, and `query` keyword search.
-- **Hot & Latest Comments Radar (`bili_comments`)**: Multi-page pagination up to 50 comments across pinned, `hot` (with automatic sub-reply hydration), and **`latest` chronological comments** so your agent catches real-world feedback like "this tutorial stopped working last week".
-- **Native Antigravity Visual Sidebar (`sidecars/bili_pane/`) & Local Web UI (`agy-bili ui`)**: Open `[AGY Bili](sidecar://agy-bili/bili_pane/)` right inside Antigravity's Auxiliary Pane to scan the QR login code visually, browse Watch History / Watch Later / Favorites cards, inspect official AI summaries and latest comment gotchas, preview 6-frame storyboards, and export Obsidian notes—zero Node.js dependencies, loopback `127.0.0.1` + CSRF token guard.
-- **On-Demand FFmpeg Danmaku-Peak Storyboards, Uniform Grids, Keyframes, Audio & Clips (`bili_media`)**:
-  - `mode="peaks"`: Computes a 10-second danmaku density curve (boosting study/highlight cues like 截图 / 记笔记 / 总结 / 高能), HTTP Range-Seeks straight to the top 6 well-spaced peak moments, stamps rank + danmaku count pills, and stitches them into **one ~130 KB highlight contact sheet** alongside sample danmaku.
-  - `mode="storyboard"`: Captures 6 evenly spaced frames via HTTP Range-Seek, stamps `MM:SS` labels, and stitches them into **one compact ~130 KB contact-sheet JPG** so an agent can visually scan a whole video in a single image call.
-  - `mode="frames"`: HTTP Range-Seeks directly to exact timestamps (e.g. `["03:20", "08:45"]`) without downloading the entire video.
-  - `mode="audio"`: Extracts a lightweight `.m4a` track when a video has no subtitles—Antigravity's native `read_file` can listen directly without installing local Whisper.
-  - `mode="clip"`: Extracts a short segment (`<= 120s`) for native video viewing.
-- **Read-Only Discovery & Zero-Copy History (`bili_search`, `bili_list`, `agy-bili note`)**:
-  - Search Bilibili videos by keyword (`relevance` / `latest` / `views` / `favorites`).
-  - Pull your **Watch History (`history`)** ("summarize the video I just watched on Bilibili!"), **Watch Later (`toview`)**, **Favorites (`fav`)**, or any **UP uploader's (`user`)** recent uploads.
-  - Export Obsidian/Notion-ready Markdown notes (`agy-bili note <url> -o note.md`) with YAML frontmatter, official AI summary, chapters, timestamped subtitles, and comments.
-- **Zero-Friction Auto-Bootstrap & 100% Read-Only**: Ships an auto-bootstrapping MCP launcher (`scripts/run_mcp.py`) so even direct `git clone` or AGY Market GitHub installs bootstrap their isolated `.venv` automatically on first run. Zero write/bot actions, sub-500-byte `rules/AGENTS.md`.
+![以前只好拖动进度条；现在，在笔记里搜“空气透视”，命中第二集 02:14 的画面文字。](docs/images/search.jpg)
 
-### Live Storyboard Contact-Sheet Preview (`bili_media(mode="storyboard", count=6)`)
+这节自制绘画课里，老师只说了“注意山脊的边缘”。**空气透视**四个字只写在画面上。对示例视频实际抽帧、识别并导出后，检索结果指向 P2 的 02:14。
 
-![6-Frame Timestamped Storyboard Demo](docs/storyboard-demo.jpg)
+上图按实际导出的笔记与检索结果排版。SuiBili 提供命令行和 AI 工具，不需要安装播放器或浏览器插件。
 
-## Quick Install (Google Antigravity)
+| 原来 | 现在 | 试着这样问 |
+| --- | --- | --- |
+| 昨天看到一半，找不到链接 | 从观看历史拿到分集和进度 | “接着讲我上次停下来的地方。” |
+| 同一页讲了很久，截了好几张重复图 | 选出不同画面，保留可放大的单帧 | “只留题目、关键步骤和最终效果。” |
+| 只记得课件上的词，搜字幕找不到 | 跨笔记查字幕、截图中的字和批注 | “在哪一集讲过空气透视？给我时间链接。” |
 
-Requires **Python 3.10+** (and optional **FFmpeg** on `PATH` for `bili_media` frames/audio/clips).
+<a id="workflow"></a>
 
-**Windows (PowerShell one-liner):**
+## 把一条教程读成自己的笔记
+
+### 接着上次的进度读
+
+手机上看了一半，换到电脑不用重新找视频。
+
+- 授权后从历史、稍后再看或收藏夹找回原片。
+- 保留分 P 和进度，不把第二集当成第一集。
+- 先看附近的字幕和章节，有需要再取图。
+
+> 查我最近看的那节绘画课，先确认分集，再解释暂停位置前后各 30 秒讲了什么。
+
+### 先看图，再写解读
+
+只抄字幕容易漏掉演示；光看截图，又不知道老师为什么这么做。
+
+- 看一张带时间的拼图，选出真正有变化的页面。
+- 核对字幕和画面正文，分清“正在讲”和“同一页稍后讲到”。
+- 把解读放在图前，原字幕留在后面。点击任一时间标签或截图回看。
+
+> 先读 SuiBili 的 workflow 教程。按题面、演示、结果挑图。每张图用一句话解释为什么值得留，标明哪些是作者判断，写好后一次性导出。
+
+**谁写帧摘要？** 你或 AI 助手写。SuiBili 负责取材、核对、排版和保存。单独运行 `note --frames` 会选图，不会替你编出观点。
+
+### 只凭一个词回到原片
+
+忘记了标题也没关系，搜的是已经存下来的内容。
+
+- 支持单字、双字和被拆成相邻两句的短语。
+- 结果区分字幕、画面正文和批注，保留各自的时间。
+- 离线可查，重建索引不用重下视频；重复导出同一段不会覆盖手改。
+
+> 在我的笔记里搜“空气透视”。先给我截图里的命中，再列出口播中提过它的地方。
+
+<a id="start"></a>
+
+## 三步上手
+
+| 想做什么 | 需要什么 |
+| --- | --- |
+| 安装并读公开文字 | Python 3.11+、uv；推荐 Windows |
+| 读本人历史、使用账号字幕 | Windows 本机登录，手机上的哔哩哔哩 App |
+| 截图和识别画面文字 | PATH 中的 FFmpeg；识字需 Windows 中文 OCR |
+
+**第一步 · 安装。** 下载包含 SuiBili 的源码，在 `pyproject.toml` 所在目录打开 PowerShell：
+
 ```powershell
-irm https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.ps1 | iex
+uv tool install .
+suibili doctor
 ```
 
-**macOS / Linux (one-liner):**
-```bash
-curl -fsSL https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.sh | sh
+**第二步 · 选一条视频。** 多分 P 请保留链接中的 `?p=`。公开试读不需要登录。
+
+```powershell
+$url = Read-Host "粘贴 B 站视频链接"
+suibili read $url --limit 6
 ```
 
-**Or clone manually:**
-```bash
-git clone https://github.com/HFZL4444/agy-bili.git
-cd agy-bili
-python scripts/install.py install
+**第三步 · 导出再查。** 从返回的 `path` 打开笔记。只要文字，去掉 `--frames` 即可。
+
+```powershell
+suibili note $url --frames --count 6
+$word = Read-Host "输入刚才画面或字幕里的词"
+suibili find $word
 ```
 
-Then sign in once from your terminal (or ask Antigravity to run `bili_login(action="start")`):
+如果需要账号字幕，先在本机运行 `suibili login`，再给 `read`、`note`、`find` 都加上 `--account`。只想快速翻用法？运行 `suibili help`。
 
-```bash
-# Windows
-~/.gemini/config/plugins/agy-bili/.venv/Scripts/agy-bili login
+<a id="codex"></a>
 
-# macOS / Linux
-~/.gemini/config/plugins/agy-bili/.venv/bin/agy-bili login
+## 连接 Codex
+
+<details>
+<summary>注册 MCP、按需开放权限、让 AI 读教程</summary>
+
+先用上面的方式安装。首次注册时从两种方式中选一种，不需要把 Cookie 交给模型。
+
+```powershell
+$mcp = (Get-Command suibili-mcp -ErrorAction Stop).Source
+# 只读公开内容和帮助
+codex mcp add suibili -- $mcp
 ```
 
-Scan the QR code with the Bilibili mobile app, confirm on your phone, and you're done.
+需要读个人历史、用账号字幕并保存图文笔记时，上面的注册命令换成：
 
-## Using with Any Standard MCP Client (Claude Code / Codex / Cursor)
-
-```bash
-pip install -e .
+```powershell
+codex mcp add suibili --env SUIBILI_MCP_ACCESS=history,content,media,notes -- $mcp
 ```
 
-Add to your MCP config:
+仅在需要时另加 `toview`、`favorites` 或 `asr`。用 `codex mcp get suibili` 确认配置，重载客户端后让助手调用 `bili_help(topic="workflow")`。支持资源的客户端也可以直接读 `suibili://guide/tutorial`。
 
-```json
-{
-  "mcpServers": {
-    "agy-bili": {
-      "command": "agy-bili-mcp"
-    }
-  }
-}
+其他客户端使用 `suibili-mcp` 的绝对路径、空参数，或 `suibili` 加参数 `mcp`。只给可信客户端开放权限：工具返回的文字会进入客户端上下文。MCP 不负责扫码、续期或注销。
+
+</details>
+
+<details>
+<summary>常用命令与工具怎么对应？</summary>
+
+| 用途 | CLI | MCP |
+| --- | --- | --- |
+| 完整教程、版本和状态 | help、doctor、status | bili_help、bili_doctor、bili_status |
+| 视频信息、章节和字幕 | video、read | bili_video、bili_extract |
+| 个人列表、站内搜索 | list、search、uploads、popular | bili_list、bili_search |
+| 评论、弹幕 | comments、danmaku | bili_comments、bili_danmaku |
+| 取图、音轨和本地转写 | media、transcribe | bili_media、bili_transcribe |
+| 保存与检索 | note、find | bili_note、bili_find |
+
+登录、退出、查看日志、导出教程文件和重建索引只在 CLI 操作。用 `suibili help --export ".\SuiBili-教程.md"` 保存完整教程，已有同名文件不会被覆盖。
+
+</details>
+
+<details>
+<summary>更新、开发、语音识别与排错</summary>
+
+在已更新的源码目录运行 `uv tool install --reinstall .`，再重启使用旧版本的客户端。命令找不到时，用 `uv tool dir --bin` 查看安装位置。
+
+```powershell
+uv sync --locked
+uv run --frozen pytest -q
+uv run --frozen ruff check src tests
 ```
 
-## MCP Tools
+转写默认关闭。[本地 SenseVoice 配置](docs/asr.md)说明如何接入已有模型。平台没有字幕且已授权时才能按需转写。遇到错误先用 `suibili logs --level error --limit 1` 找请求编号，再查 `suibili help troubleshooting`；日志按本地日历保留七天。
 
-| Tool | Purpose |
-| :--- | :--- |
-| `bili_login` | `start` (generate local QR), `poll` (finish login), `status`, `refresh`, `logout` |
-| `bili_extract` | Metadata, chapters, and bounded transcript (`overview`, `cursor`, `at_time`, `query`) |
-| `bili_comments` | Pinned, `hot`, or `latest` comments with nested replies |
-| `bili_danmaku` | Evenly sampled timestamped on-screen danmaku |
-| `bili_media` | On-demand FFmpeg `peaks` (danmaku-peak contact sheet), `storyboard` (uniform grid), `frames` (JPG), `audio` (`.m4a`), or `clip` (`.mp4`) |
-| `bili_search` | WBI-signed Bilibili video search (`relevance`, `latest`, `views`, `favorites`) |
-| `bili_list` | Read-only Watch History (`history`), Watch Later (`toview`), Favorites (`fav`), and UP uploads (`user`) |
-| `bili_doctor` | Verify login validity, WBI signing reachability, FFmpeg, and local cache |
+</details>
 
-## Privacy & Compliance
+## 使用前知道这几件事
 
-- Credentials stay strictly on your local machine in `~/.agy-bili/login-state.json`. Never commit or share this file.
-- `agy-bili` only accesses public video endpoints and content visible to your own authorized session. It does not bypass DRM, paywalls, or anti-bot challenges. Intended strictly for personal study and research.
+- 只读 B 站，不点赞、投币、发评论或改观看进度。请只处理有权使用的内容。
+- 图文导出一次最多十分钟，长课请按章分段。OCR 可能漏字或认错，重要词请回看原图。
+- 笔记保存在本机，默认不接入你的外部笔记库。分享 Markdown 时记得带上 `images/`，并检查内容是否适合公开。
+- 账号与匿名笔记分区保存。只有登录态受系统保护，笔记和图片本身是可读文件。
 
-## Development
+| 接下来想做什么 | 文档 |
+| --- | --- |
+| 从第一条视频到掌握整套流程 | [完整使用教程](src/suibili/tutorial.md) |
+| 了解选帧和互证判据 | [智能画面](docs/v04-contract.md) |
+| 手写批注、导入已有笔记、重建索引 | [图文笔记和中文检索](docs/v05-contract.md) |
+| 查开发约定 | [路线图](docs/roadmap.md) · [账号](docs/v01-contract.md) · [阅读](docs/v02-contract.md) · [媒体](docs/v03-contract.md) |
 
-```bash
-pip install -e ".[dev]"
-ruff check src tests scripts
-pytest -v
-```
-
-## License
-
-Released under the [MIT License](LICENSE).
+SuiBili 基于 [agy-bili](https://github.com/HFZL4444/agy-bili/tree/cbdb805d065aa26f4f13d5e6f32c4fe28260188a) 开发，采用 [MIT 许可](LICENSE)。[上游快照](reference/agy-bili/) 仅供参考，不是安装入口。

@@ -1,0 +1,147 @@
+"""Part-aware community queries. Only project text and public comparison fields."""
+
+import json
+import re
+from xml.etree import ElementTree as ET
+
+from suibili.contracts import ReadingApi, SuiError
+
+from .pages import PAGE_SIZE, Page, natural, reply_offset, require, rows, text
+
+
+def _video(detail: dict) -> dict:
+    return {key: detail[key] for key in ("bvid", "page", "cid")}
+
+
+def _comments(entries: list[dict], seen: set[int]) -> list[dict]:
+    out = []
+    for item in entries:
+        rid = natural(item.get("rpid"))
+        content = item.get("content")
+        if not rid or rid in seen or not isinstance(content, dict):
+            continue
+        message = text(content.get("message"), 1200)
+        if not message:
+            continue
+        seen.add(rid)
+        out.append(
+            {
+                "text": message,
+                "likes": natural(item.get("like")),
+                "created_at": natural(item.get("ctime")),
+                "reply_count": natural(item.get("rcount")),
+            }
+        )
+    return out
+
+
+async def _load(api: ReadingApi, aid: int, sort: str, page: Page) -> tuple[dict, bool, str | None]:
+    if page.offset is not None:
+        try:
+            data = await api.get(
+                "comments",
+                oid=aid,
+                type=1,
+                mode=3 if sort == "hot" else 2,
+                pagination_str=json.dumps({"offset": page.offset}, separators=(",", ":")),
+                plat=1,
+                seek_rpid="",
+                web_location="1315875",
+            )
+        except SuiError as exc:
+            # Never retry over a rate limit, a login error or a denied video.
+            if exc.code != "BAD_RESPONSE" or page.number != 1 or page.skip:
+                raise
+        else:
+            offset = reply_offset(data, page.offset)
+            return data, bool(offset), offset
+    data = await api.get(
+        "replies", type=1, oid=aid, sort=2 if sort == "hot" else 0, ps=PAGE_SIZE, pn=page.number
+    )
+    info = data.get("page")
+    count = natural(info.get("count")) if isinstance(info, dict) else None
+    more = (
+        page.number * PAGE_SIZE < count
+        if count is not None
+        else len(rows(data, "replies")) >= PAGE_SIZE
+    )
+    return data, more, None
+
+
+async def comments(
+    api: ReadingApi,
+    url: str,
+    *,
+    sort: str = "hot",
+    limit: int = 10,
+    cursor: str | None = None,
+) -> dict:
+    require(sort in ("hot", "latest") and type(limit) is int and 1 <= limit <= 30)
+    detail = await api.detail(url)
+    page = Page.parse(cursor, "comments", detail["aid"], detail["cid"], sort)
+    data, more, offset = await _load(api, detail["aid"], sort, page)
+    pinned = list(rows(data, "top_replies")) if "top_replies" in data else []
+    for key, nested in (("upper", "top"), ("top", "upper")):
+        group = data.get(key)
+        if isinstance(group, dict) and isinstance(group.get(nested), dict):
+            pinned.append(group[nested])
+    seen: set[int] = set()
+    top = _comments(pinned, seen)
+    entries = _comments(rows(data, "replies"), seen)
+    # Continue v2/reply using pn even when only part of a legacy page was emitted.
+    if offset is None:
+        page = Page(page.scope, page.number, page.skip, None)
+    return {
+        **_video(detail),
+        "sort": sort,
+        "pinned": top[:3] if cursor is None else [],
+        **page.slice(entries, limit, more=more, offset=offset),
+    }
+
+
+class _PlainTree(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise SuiError("BAD_RESPONSE")
+
+
+def parse_timeline(xml: bytes, at_ms: int | None, window_ms: int) -> list[dict]:
+    if not xml or len(xml) > 8 * 1024 * 1024 or b"\0" in xml:
+        raise SuiError("BAD_RESPONSE")
+    try:
+        root = ET.fromstring(xml.decode("utf-8"), parser=ET.XMLParser(target=_PlainTree()))
+    except (UnicodeError, ET.ParseError, ValueError):
+        raise SuiError("BAD_RESPONSE") from None
+    if root.tag != "i":
+        raise SuiError("BAD_RESPONSE")
+    items = []
+    for node in root.iterfind("d"):
+        stamp = node.get("p", "").partition(",")[0]
+        if not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,12})?", stamp):
+            continue
+        whole, _, fraction = stamp.partition(".")
+        milliseconds = int(whole) * 1000 + int(fraction[:3].ljust(3, "0"))
+        if at_ms is not None and abs(milliseconds - at_ms) > window_ms:
+            continue
+        message = text(node.text, 256)
+        if message:
+            items.append({"at_ms": milliseconds, "text": message})
+    return sorted(items, key=lambda item: item["at_ms"])
+
+
+async def danmaku(
+    api: ReadingApi,
+    url: str,
+    *,
+    at_ms: int | None = None,
+    window_ms: int = 30000,
+    limit: int = 30,
+    cursor: str | None = None,
+) -> dict:
+    require(type(limit) is int and 1 <= limit <= 100)
+    require(at_ms is None or (type(at_ms) is int and 0 <= at_ms < 2**63))
+    require(type(window_ms) is int and 0 <= window_ms < 2**63)
+    detail = await api.detail(url)
+    cid = detail["cid"]
+    page = Page.parse(cursor, "danmaku", cid, at_ms, window_ms)
+    items = parse_timeline(await api.danmaku(cid), at_ms, window_ms)
+    return {**_video(detail), "total": len(items), **page.slice(items, limit)}

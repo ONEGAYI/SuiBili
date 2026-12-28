@@ -18,3 +18,8 @@ pending-qr.json
 *.wav
 .DS_Store
 Thumbs.db
+.evidence/
+.env
+config.toml
+*.dpapi
+.suibili/

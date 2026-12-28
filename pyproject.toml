@@ -1,53 +1,43 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77,<83"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agy-bili"
-version = "0.4.3"
-description = "Transcript-first Bilibili reader plugin & MCP server for Google Antigravity, Claude Code, and Codex with persistent QR login auto-refresh, cursor-paged subtitles, latest comments radar, and on-demand FFmpeg frame/audio extraction."
+name = "suibili"
+version = "0.5.1"
+description = "SuiBili: a local-first, read-only Bilibili CLI and stdio MCP server"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
-keywords = [
-    "antigravity",
-    "bilibili",
-    "mcp",
-    "plugin",
-    "subtitles",
-    "transcript",
-    "comments",
-    "ai-agent",
-]
+requires-python = ">=3.11"
 dependencies = [
-    "httpx>=0.27.0",
-    "mcp>=1.2.0",
-    "qrcode>=7.4.2",
-    "pillow>=10.3.0",
-    "cryptography>=42.0.0",
-    "pydantic>=2.7.0",
-    "typer>=0.12.0",
+    "filelock>=3.20,<4",
+    "httpx>=0.28.1,<0.29",
+    "mcp>=1.20,<2",
+    "qrcode[pil]>=8,<9",
+    "pillow>=10.1",
+    "cryptography>=44",
+    "pydantic>=2.7,<3",
+    "pywin32>=308; sys_platform == 'win32'",
 ]
 
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.2.0",
-    "pytest-asyncio>=0.23.0",
-    "ruff>=0.5.0",
-]
+[dependency-groups]
+dev = ["pytest>=8.2", "pytest-asyncio>=0.25", "ruff>=0.9"]
 
 [project.urls]
-Homepage = "https://github.com/HFZL4444/agy-bili"
-Repository = "https://github.com/HFZL4444/agy-bili"
-Issues = "https://github.com/HFZL4444/agy-bili/issues"
+Repository = "https://github.com/ONEGAYI/SuiBili"
 
 [project.scripts]
-agy-bili = "agy_bili.cli:app"
-agy-bili-mcp = "agy_bili.mcp_server:run"
+suibili = "suibili.cli:main"
+suibili-mcp = "suibili.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["suibili*"]
+
+[tool.setuptools.package-data]
+"suibili" = ["tutorial.md"]
+"suibili.media" = ["*.ps1"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -57,7 +47,7 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

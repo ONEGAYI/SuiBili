@@ -1,0 +1,179 @@
+"""Synthetic personal feeds; no credentials, stores or network."""
+
+from unittest.mock import AsyncMock, Mock, call
+
+import pytest
+
+from suibili.contracts import SuiError
+from suibili.library import list_videos
+
+BV = "BVab12345678"
+DECOY = "https://example.invalid/private-signed-url"
+
+
+def client(*responses):
+    return Mock(authenticated=True, get=AsyncMock(side_effect=responses))
+
+
+def history(page=8, cid=7008, progress=45):
+    return {
+        "title": "测试课程",
+        "history": {"bvid": BV, "cid": cid, "page": page, "part": "分节", "oid": 99},
+        "author_name": "讲师",
+        "author_mid": 9911,
+        "duration": 600,
+        "progress": progress,
+        "view_at": 1700001111,
+        "cover": DECOY,
+        "uri": DECOY,
+    }
+
+
+@pytest.mark.parametrize("source", ["history", "toview", "favorites"])
+async def test_personal_data_requires_session(source):
+    api = client()
+    api.authenticated = False
+    with pytest.raises(SuiError, match="^LOGIN_REQUIRED$"):
+        await list_videos(api, source=source)
+    api.get.assert_not_awaited()
+
+
+async def test_history_preserves_part_and_uses_real_server_cursor():
+    cursor = {"max": 77, "business": "archive", "view_at": 1700001110}
+    api = client(
+        {"list": [history()], "cursor": {**cursor, "ps": 1, "url": DECOY}},
+        {"list": [history(4, 7004, -1)], "cursor": {"max": 0, "view_at": 0, "business": ""}},
+    )
+    first = await list_videos(api, source="history", limit=1)
+    assert first["items"] == [
+        {
+            "title": "测试课程",
+            "uploader": "讲师",
+            "bvid": BV,
+            "cid": 7008,
+            "page": 8,
+            "part_title": "分节",
+            "progress_sec": 45,
+            "duration_sec": 600,
+            "finished": False,
+            "view_at": 1700001111,
+            "url": f"https://www.bilibili.com/video/{BV}/?p=8",
+        }
+    ]
+    assert isinstance(first["next_cursor"], str)
+    assert DECOY not in str(first)
+    second = await list_videos(api, source="history", limit=1, cursor=first["next_cursor"])
+    api.get.assert_has_awaits(
+        [
+            call("history", type="archive", ps=1),
+            call("history", type="archive", ps=1, **cursor),
+        ]
+    )
+    item = second["items"][0]
+    assert item["page"] == 4 and item["cid"] == 7004
+    assert item["progress_sec"] == -1 and item["finished"] is True
+    assert second["next_cursor"] is None
+
+
+@pytest.mark.parametrize("page", [None, 0, -1, True, "oops"])
+async def test_unresolved_part_is_not_page_one(page):
+    api = client({"list": [history(page, progress=None)]})
+    row = (await list_videos(api, source="history"))["items"][0]
+    assert row["page"] is None and row["url"] is None and row["cid"] == 7008
+    assert row["progress_sec"] is None and row["finished"] is None
+
+
+async def test_repeated_nonempty_server_cursor_is_not_replayed():
+    page = {"list": [history()], "cursor": {"max": 7, "business": "archive", "view_at": 111}}
+    api = client(page, page)
+    first = await list_videos(api, source="history", limit=1)
+    with pytest.raises(SuiError, match="^BAD_RESPONSE$"):
+        await list_videos(api, source="history", limit=1, cursor=first["next_cursor"])
+
+
+@pytest.mark.parametrize(
+    "kwargs,expected",
+    [
+        ({"source": "bad"}, "INVALID_REQUEST"),
+        ({"source": "history", "target": 18}, "INVALID_REQUEST"),
+        ({"source": "favorites", "target": True}, "INVALID_REQUEST"),
+        ({"source": "favorites", "target": -1}, "INVALID_REQUEST"),
+        ({"source": "history", "limit": 0}, "INVALID_REQUEST"),
+        ({"source": "history", "limit": True}, "INVALID_REQUEST"),
+        ({"source": "history", "limit": 31}, "INVALID_REQUEST"),
+        ({"source": "history", "cursor": 8}, "INVALID_CURSOR"),
+        ({"source": "history", "cursor": "history:archive:0:0"}, "INVALID_CURSOR"),
+        ({"source": "history", "cursor": "0" * 5000}, "INVALID_CURSOR"),
+        ({"source": "history", "cursor": "toview:11"}, "INVALID_CURSOR"),
+        ({"source": "favorites", "cursor": "history:archive:11:10"}, "INVALID_CURSOR"),
+    ],
+)
+async def test_bad_request_stops_before_network(kwargs, expected):
+    api = client()
+    with pytest.raises(SuiError, match=expected):
+        await list_videos(api, **kwargs)
+    api.get.assert_not_awaited()
+
+
+@pytest.mark.parametrize("payload", [{}, {"list": 1}, {"list": [None]}, {"list": [{}]}])
+async def test_invalid_history_is_not_empty(payload):
+    with pytest.raises(SuiError, match="^BAD_RESPONSE$"):
+        await list_videos(client(payload), source="history")
+
+
+async def test_empty_history_and_errors_are_distinct():
+    api = client({"list": []}, SuiError("RATE_LIMITED"), SuiError("SESSION_EXPIRED"))
+    result = await list_videos(api, source="history")
+    assert result["items"] == [] and result["next_cursor"] is None
+    for code in ("RATE_LIMITED", "SESSION_EXPIRED"):
+        with pytest.raises(SuiError, match=code):
+            await list_videos(api, source="history")
+
+
+async def test_watch_later_paginates_projected_data():
+    first = {"title": "一", "owner": {"name": "甲", "mid": 9911}, "bvid": BV, "pic": DECOY}
+    second = {"title": "二", "owner": {"name": "乙"}, "bvid": DECOY}
+    data = {"list": [first, second]}
+    api = client(data, data)
+    a = await list_videos(api, source="toview", limit=1)
+    b = await list_videos(api, source="toview", limit=1, cursor=a["next_cursor"])
+    assert a["items"][0]["uploader"] == "甲" and a["items"][0]["bvid"] == BV
+    assert b["items"][0]["title"] == "二" and b["items"][0]["url"] is None
+    assert DECOY not in str([a, b]) and "9911" not in str(a)
+    assert b["next_cursor"] is None
+    api.get.assert_has_awaits([call("toview"), call("toview")])
+
+
+async def test_folders_use_internal_mid_and_do_not_publish_it():
+    api = client(
+        {"isLogin": True, "mid": 9911, "uname": "private"},
+        {"list": [{"title": "合集", "id": 812, "media_count": 2, "mid": 9911, "cover": DECOY}]},
+    )
+    result = await list_videos(api, source="favorites")
+    api.get.assert_has_awaits([call("profile"), call("folders", up_mid=9911)])
+    assert result["items"] == [{"media_id": 812, "title": "合集", "media_count": 2}]
+    assert "9911" not in str(result) and DECOY not in str(result)
+
+
+async def test_expired_profile_never_queries_folders():
+    api = client({"isLogin": False, "mid": 9911})
+    with pytest.raises(SuiError, match="SESSION_EXPIRED"):
+        await list_videos(api, source="favorites")
+    api.get.assert_awaited_once_with("profile")
+
+
+async def test_folder_content_bound_to_folder_and_server_page_size():
+    medium = {"title": "课程", "bv_id": BV, "upper": {"name": "讲师"}, "link": DECOY}
+    api = client({"medias": [medium], "has_more": True}, {"medias": None, "has_more": False})
+    first = await list_videos(api, source="favorites", target=812, limit=1)
+    cursor = first["next_cursor"]
+    assert first["items"][0]["bvid"] == BV and DECOY not in str(first)
+    for target, limit in ((999, 1), (812, 2), (None, 1)):
+        with pytest.raises(SuiError, match="INVALID_CURSOR"):
+            await list_videos(api, source="favorites", target=target, cursor=cursor, limit=limit)
+    last = await list_videos(api, source="favorites", target=812, cursor=cursor, limit=1)
+    assert not last["items"] and last["next_cursor"] is None
+    assert api.get.await_args_list == [
+        call("favorites", media_id=812, ps=1, pn=1, platform="web"),
+        call("favorites", media_id=812, ps=1, pn=2, platform="web"),
+    ]

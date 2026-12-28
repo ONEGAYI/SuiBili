@@ -1,0 +1,306 @@
+"""Shared application boundary. Only return public fields and stable failure codes."""
+
+import os
+import shutil
+from collections.abc import Awaitable, Callable
+from functools import wraps
+from pathlib import Path
+from typing import Any, ParamSpec
+
+from . import __version__, asr, diagnostics
+from .auth import Session
+from .contracts import ReadingApi, SuiError
+from .cursors import PrivateCursors
+from .media import check_resolver
+from .network import Api, Network
+from .network.api import track_expiry
+
+P = ParamSpec("P")
+Result = dict[str, Any]
+
+
+def home() -> Path:
+    override = os.environ.get("SUIBILI_HOME")
+    if not override:
+        return Path.home() / ".suibili"
+    path = Path(override).expanduser()
+    if not path.is_absolute():
+        raise SuiError("INVALID_HOME")
+    return path
+
+
+def session() -> Session:
+    return Session(home(), Network())
+
+
+def public(action: Callable[P, Awaitable[Result]]) -> Callable[P, Awaitable[Result]]:
+    @wraps(action)
+    async def safe(*args: P.args, **kwargs: P.kwargs) -> Result:
+        try:
+            with diagnostics.operation(home(), action.__name__):
+                return await action(*args, **kwargs)
+        except SuiError as exc:
+            return {"error": exc.code}
+        except Exception:
+            # Raw transport exceptions can include URLs, headers and process arguments.
+            return {"error": "INTERNAL_ERROR"}
+
+    return safe
+
+
+@public
+async def status(*, verify: bool = False) -> Result:
+    return await session().status(verify=verify)
+
+
+@public
+async def video(url: str, *, account: bool = False) -> Result:
+    network = Network()
+    if not account:
+        return await network.video(url)
+    auth = Session(home(), network)
+    cookies = await auth.cookies()
+    if not cookies:
+        raise SuiError("LOGIN_REQUIRED")
+    with track_expiry(cookies, auth.expire_if_current):
+        return await network.video(url, cookies=cookies)
+
+
+@public
+async def doctor() -> Result:
+    diagnostics.stage("asr_config")
+    settings = _settings()
+    return {
+        "version": __version__,
+        "log_retention_days": diagnostics.RETENTION_DAYS,
+        "session_store": "windows_dpapi" if os.name == "nt" else "unsupported",
+        "asr": asr.describe(settings),
+        "asr_engines_installed_by_suibili": False,
+        "asr_adapters": len(asr.build_backends(settings)),
+        "media": {"ffmpeg": bool(shutil.which("ffmpeg")), "yt_dlp": bool(shutil.which("yt-dlp"))},
+    }
+
+
+def _settings() -> asr.AsrConfig:
+    path = home() / "config.toml"
+    return asr.load_config(path if path.exists() else None)
+
+
+def _grant(scope: str) -> None:
+    if diagnostics.is_mcp():
+        grants = {s.strip() for s in os.environ.get("SUIBILI_MCP_ACCESS", "").split(",")}
+        if scope not in grants:
+            raise SuiError("ACCESS_DENIED")
+
+
+async def _access(scope: str) -> tuple[Session, dict[str, str]]:
+    """Account access is explicit in the CLI and separately granted by the MCP host."""
+    mcp = diagnostics.is_mcp()
+    _grant(scope)
+    auth = session()
+    cookies = await auth.cookies(refresh=not mcp)
+    if not cookies:
+        raise SuiError("LOGIN_REQUIRED")
+    return auth, cookies
+
+
+async def _content(account: bool) -> ReadingApi:
+    if not account:
+        return Api(Network())
+    auth, cookies = await _access("content")
+    return Api(Network(), cookies, on_expired=auth.expire_if_current)
+
+
+@public
+async def list_videos(
+    *, source: str, target: int | None = None, limit: int = 10, cursor: str | None = None
+) -> Result:
+    if source not in {"history", "toview", "favorites"} or (
+        target is not None and source != "favorites"
+    ):
+        raise SuiError("INVALID_REQUEST")
+    auth, cookies = await _access(source)
+    from . import library
+
+    scope = PrivateCursors(cookies["SESSDATA"], f"{source}:{target}")
+    result = await library.list_videos(
+        Api(Network(), cookies, on_expired=auth.expire_if_current),
+        source=source,
+        target=target,
+        limit=limit,
+        cursor=scope.open(cursor) if cursor is not None else None,
+    )
+    if result.get("next_cursor") is not None:
+        result["next_cursor"] = scope.seal(result["next_cursor"])
+    return result
+
+
+@public
+async def extract(url: str, *, account: bool = False, **filters) -> Result:
+    from . import reading
+
+    return await reading.extract(await _content(account), url, **filters)
+
+
+@public
+async def discover(**filters) -> Result:
+    from . import explore
+
+    return await explore.discover(await _content(False), **filters)
+
+
+@public
+async def comments(url: str, *, account: bool = False, **filters) -> Result:
+    from . import explore
+
+    return await explore.comments(await _content(account), url, **filters)
+
+
+@public
+async def danmaku(url: str, **filters) -> Result:
+    from . import explore
+
+    return await explore.danmaku(await _content(False), url, **filters)
+
+
+@public
+async def media(
+    url: str,
+    *,
+    account: bool = False,
+    query: str | None = None,
+    terms: list[str] | None = None,
+    asr_fallback: bool = False,
+    **options,
+) -> Result:
+    _grant("media")
+    check_resolver(options.get("resolver", "native"), account=account)
+    if options.get("mode") == "smart":
+        if asr_fallback:
+            _grant("asr")
+        from .media import smart
+
+        smart.validate(options, query, terms)
+        settings = _settings() if asr_fallback else None
+        return await smart.capture(
+            await _content(account),
+            url,
+            home(),
+            query=query,
+            terms=terms or [],
+            config=settings,
+            **options,
+        )
+    if query is not None or terms is not None or asr_fallback:
+        raise SuiError("INVALID_REQUEST")
+    from .media.pipeline import capture
+
+    return await capture(await _content(account), url, home(), **options)
+
+
+@public
+async def transcribe(url: str, *, account: bool = False, force: bool = False, **options) -> Result:
+    _grant("asr")
+    check_resolver(options.get("resolver", "native"), account=account)
+    if force and diagnostics.is_mcp():
+        raise SuiError("ACCESS_DENIED")
+    settings = _settings()
+    if not settings.active:
+        raise SuiError("asr_disabled")
+    from .media.pipeline import recognize
+
+    return await recognize(await _content(account), url, home(), settings, force=force, **options)
+
+
+def _library_path(library: str | None) -> Path:
+    if library is None:
+        return home() / "notes"
+    if diagnostics.is_mcp():
+        raise SuiError("ACCESS_DENIED")
+    path = Path(library)
+    if not path.is_absolute() or ".." in path.parts:
+        raise SuiError("INVALID_REQUEST")
+    return path
+
+
+@public
+async def note(
+    url: str,
+    *,
+    account: bool = False,
+    library: str | None = None,
+    start_ms: int = 0,
+    duration_ms: int | None = None,
+    frames: bool = False,
+    count: int | None = None,
+    timestamps_ms: list[int] | None = None,
+    lead: str = "",
+    points: list[str] | None = None,
+    asr_fallback: bool = False,
+) -> Result:
+    _grant("notes")
+    if frames or timestamps_ms is not None:
+        _grant("media")
+    if asr_fallback:
+        _grant("asr")
+    if account:
+        _grant("content")
+    from .notes import service
+
+    root = _library_path(library)
+    annotations = service.validate(
+        start_ms, duration_ms, frames, count, timestamps_ms, lead, points, asr_fallback
+    )
+    settings = _settings() if asr_fallback else None
+    if account:
+        auth, cookies = await _access("content")
+        ticket = cookies["SESSDATA"]
+        scope = await auth.note_space(allow_lookup=True, expected_ticket=ticket)
+    else:
+        cookies = None
+        scope = "public"
+
+    async def verify() -> None:
+        if account and await auth.note_space(expected_ticket=ticket) != scope:
+            raise SuiError("SESSION_BUSY")
+
+    return await service.export(
+        root / scope,
+        Api(Network(), cookies, on_expired=auth.expire_if_current if account else None),
+        url,
+        start_ms=start_ms,
+        duration_ms=duration_ms,
+        count=(count or 6) if frames else len(timestamps_ms or []),
+        marks=timestamps_ms,
+        lead=lead,
+        points=annotations,
+        config=settings,
+        verify=verify,
+    )
+
+
+async def _saved_library(library: str | None, account: bool) -> Path:
+    root = _library_path(library)
+    if not account:
+        return root / "public"
+    _grant("content")
+    return root / await session().note_space()
+
+
+@public
+async def find(
+    query: str, *, account: bool = False, library: str | None = None, limit: int = 10
+) -> Result:
+    _grant("notes")
+    from .notes import index
+
+    return {"items": index.search(await _saved_library(library, account), query, limit=limit)}
+
+
+@public
+async def reindex(*, account: bool = False, library: str | None = None) -> Result:
+    if diagnostics.is_mcp():
+        raise SuiError("ACCESS_DENIED")
+    from .notes import service
+
+    return service.rebuild(await _saved_library(library, account))

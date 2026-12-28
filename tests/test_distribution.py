@@ -1,0 +1,20 @@
+"""The fork must expose only SuiBili's opt-in, local interfaces."""
+
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_package_entrypoints_and_scope():
+    from suibili import __version__
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert data["project"]["name"] == "suibili"
+    assert data["project"]["version"] == __version__
+    assert "pillow>=10.1" in data["project"]["dependencies"]
+    assert data["project"]["scripts"] == {
+        "suibili": "suibili.cli:main",
+        "suibili-mcp": "suibili.server:main",
+    }
+    assert data["tool"]["setuptools"]["packages"]["find"]["include"] == ["suibili*"]
