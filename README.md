@@ -50,6 +50,8 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 
 **谁写帧摘要？** 你或 AI 助手写。SuiBili 负责取材、核对、排版和保存。单独运行 `note --frames` 会选图，不会替你编出观点。
 
+想另做一份精排阅读版？让助手读 `bili_help(topic="layout")`，或在终端看 `suibili help layout`。告诉它你想用手机跟着做，还是想在大屏上对照两次实验。SuiBili 负责保留原始笔记，助手根据用途另做排版。
+
 ### 只凭一个词回到原片
 
 忘记了标题也没关系，搜的是已经存下来的内容。
@@ -115,7 +117,7 @@ codex mcp add suibili -- $mcp
 codex mcp add suibili --env SUIBILI_MCP_ACCESS=history,content,media,notes -- $mcp
 ```
 
-仅在需要时另加 `toview`、`favorites` 或 `asr`。用 `codex mcp get suibili` 确认配置，重载客户端后让助手调用 `bili_help(topic="workflow")`。支持资源的客户端也可以直接读 `suibili://guide/tutorial`。
+仅在需要时另加 `toview`、`favorites` 或 `asr`。用 `codex mcp get suibili` 确认配置，重载客户端后让助手调用 `bili_help(topic="workflow")`。支持资源的客户端也可以直接读 `suibili://guide/tutorial`。 精排指南可以单独读取：`suibili://guide/layout`。
 
 其他客户端使用 `suibili-mcp` 的绝对路径、空参数，或 `suibili` 加参数 `mcp`。只给可信客户端开放权限：工具返回的文字会进入客户端上下文。MCP 不负责扫码、续期或注销。
 

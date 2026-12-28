@@ -16,6 +16,7 @@ def make_server() -> FastMCP:
             "仅在用户要求时查询个人列表。历史回读用返回的 url，核对 cid，不要省略分 P。"
             "用 next_cursor 原样续页；只有 subtitle_status=none 才表示确无字幕。"
             "制作带解读的图文笔记前，先读 bili_help(topic='workflow')，由你提供摘要和逐帧批注。"
+            "用户需要精排阅读版时，另读 bili_help(topic='layout')，按内容和阅读目的自由设计。"
         ),
         log_level="WARNING",
     )
@@ -31,10 +32,21 @@ def make_server() -> FastMCP:
     def tutorial() -> str:
         return guide.read("all")
 
+    @server.resource(
+        guide.LAYOUT_URI,
+        name="suibili_layout",
+        title="SuiBili · 图文笔记精排指南",
+        description="按阅读任务取舍图文、组织证据、检查离线与窄屏体验。供人或 AI 另做阅读版。",
+        mime_type="text/markdown",
+    )
+    def layout() -> str:
+        return guide.read("layout")
+
     @server.tool(annotations=offline)
     async def bili_help(topic: str = "start") -> app.Result:
-        """离线教程和用法。默认返回导航，workflow 是 AI 图文笔记步骤，all 是全文。无需账号。"""
-        result = {"resource": guide.URI, "topics": guide.topics()}
+        """离线教程。默认返回导航，workflow 是图文笔记步骤，layout 是可选的精排指南，all 是全文。无需账号。"""
+        uri = guide.LAYOUT_URI if topic == "layout" else guide.URI
+        result = {"resource": uri, "topics": guide.topics()}
         if topic not in result["topics"]:
             return {**result, "error": "INVALID_REQUEST"}
         return {**result, "topic": topic, "markdown": guide.read(topic)}

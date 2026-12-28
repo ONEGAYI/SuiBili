@@ -7,6 +7,7 @@ from importlib.resources import files
 from .contracts import SuiError
 
 URI = "suibili://guide/tutorial"
+LAYOUT_URI = "suibili://guide/layout"
 
 
 @cache
