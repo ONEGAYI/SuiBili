@@ -150,7 +150,7 @@ uv run --frozen pytest -q
 uv run --frozen ruff check src tests
 ```
 
-转写默认关闭。[本地 SenseVoice 配置](docs/asr.md)说明如何接入已有模型。平台没有字幕且已授权时才能按需转写。遇到错误先用 `suibili logs --level error --limit 1` 找请求编号，再查 `suibili help troubleshooting`；日志按本地日历保留七天。
+转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。遇到错误先用 `suibili logs --level error --limit 1` 找请求编号，再查 `suibili help troubleshooting`；日志按本地日历保留七天。
 
 </details>
 

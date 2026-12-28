@@ -129,9 +129,17 @@ async def test_stdio_contract(home):
         assert "smart" in options["mode"]["enum"]
         assert {"query", "terms", "asr_fallback"} <= set(options)
         for name in ("bili_media", "bili_transcribe", "bili_note"):
-            assert not {"path", "executable", "force", "output", "config", "resolver"} & set(
-                tools[name].inputSchema["properties"]
-            )
+            assert "provider" in tools[name].inputSchema["properties"]
+            assert not {
+                "args",
+                "endpoint",
+                "path",
+                "executable",
+                "force",
+                "output",
+                "config",
+                "resolver",
+            } & set(tools[name].inputSchema["properties"])
             denied = await client.call_tool(name, {"url": "av42"})
             assert denied.structuredContent == {"error": "ACCESS_DENIED"}
         assert set(tools["bili_video"].inputSchema["properties"]) == {"url"}
@@ -144,7 +152,8 @@ async def test_stdio_contract(home):
         assert invalid.structuredContent == {"error": "INVALID_VIDEO"}
         info = await client.call_tool("bili_doctor", {})
         assert not info.isError and info.structuredContent["version"] == __version__
-        assert not info.structuredContent["asr"]["allow_cross_domain"]
+        assert not info.structuredContent["asr"]["enabled"]
+        assert "providers" not in info.structuredContent["asr"]
         assert str(home) not in str(info)
         status = await client.call_tool("bili_status", {})
         assert status.structuredContent == {"logged_in": False, "remote_valid": None}

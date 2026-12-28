@@ -225,6 +225,26 @@ async def test_smart_note_shares_one_track_and_complete_cues(context, monkeypatc
     api.danmaku.assert_awaited_once()
 
 
+async def test_note_passes_single_provider_only_for_asr(context, monkeypatch):
+    from suibili import asr
+    from suibili.notes import service
+
+    _, root = context
+    cfg = asr.AsrConfig.model_validate(
+        {
+            "enabled": True,
+            "default": "one",
+            "providers": {n: dict(type="cli", executable="D:/local.exe") for n in ("one", "two")},
+        }
+    )
+    monkeypatch.setattr(app, "_settings", lambda: cfg)
+    export = AsyncMock(return_value={"created": True})
+    monkeypatch.setattr(service, "export", export)
+    await app.note("av123", library=root, provider="two", asr_fallback=True)
+    assert export.await_args.kwargs["config"].default == "two"
+    assert cfg.default == "one"
+
+
 async def test_fallback_disabled_for_login_uncertainty(context, monkeypatch):
     from suibili.media import smart
 

@@ -18,9 +18,9 @@ _CODES = frozenset(
     MEDIA_UNAVAILABLE MEDIA_TOO_LARGE MEDIA_SOURCE_REJECTED RESOLVER_UNAVAILABLE
     NOTE_UNSAFE_PATH NOTE_INVALID NOTE_WRITE_FAILED NOTE_CONFLICT NOTE_INDEX_MISSING NOTE_INDEX_ERROR
     FFMPEG_UNAVAILABLE MEDIA_FAILED MEDIA_TIMEOUT MEDIA_OUTPUT_ERROR
-    asr_model_not_ready asr_unsafe_path asr_disabled
+    asr_provider_unknown asr_unsafe_path asr_disabled
     STORE_UNAVAILABLE VIDEO_UNAVAILABLE
-    asr_backend_error asr_backend_missing asr_config_invalid asr_config_missing
+    asr_backend_error asr_config_invalid asr_config_missing
     asr_config_missing_section asr_config_syntax asr_config_unreadable asr_result_invalid
     asr_unavailable
     """.split()

@@ -108,3 +108,5 @@ def test_guide_covers_real_commands_and_sections():
     ):
         assert token in text
     assert "SESSDATA=" not in text
+    for token in ("--provider", "[asr.providers.", "default = ", "{audio}"):
+        assert token in read("asr")

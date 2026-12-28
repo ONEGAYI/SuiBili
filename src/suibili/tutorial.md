@@ -264,34 +264,38 @@ suibili reindex --library $lib
 
 默认不转写，也不安装模型。平台字幕存在时优先读字幕。只有明确没有字幕，才把 `--asr-fallback` 传给 `note` 或 `media --mode smart`。额外运行语音识别需要明确授权。普通 `read` 永远不转写。
 
-已在本机装好 SenseVoiceDesktop、确认 WSL 能访问输入和输出位置、模型及依赖已齐全后，才启用配置。以下是示例，在 SuiBili 数据目录下的 `config.toml` 中使用，先替换路径；确认就绪后把两个 false 改成 true。
+在 SuiBili 数据目录的 `config.toml` 注册可信程序或回环 HTTP 服务。示例默认关闭；先按实际程序调整，再启用。不要在配置中填写密钥。
 
 ```toml
 [asr]
 enabled = false
 trigger = "when_no_subtitles"
-route = "local_only"
-preferred = "desktop"
-fallback = []
-allow_cross_domain = false
+default = "desktop"
 
 [asr.providers.desktop]
-type = "local_cli"
-adapter = "sensevoice_desktop"
-executable = "D:/Tools/Speech/sense-voice-desktop.bat"
-model = "iic/SenseVoiceSmall"
-model_ready = false
-device = "cpu"
-timeout_sec = 600
+type = "cli"
+executable = "D:/Tools/Speech/transcriber.exe"
+args = ["recognize", "{audio}", "--json"]
+
+[asr.providers.studio]
+type = "http"
+endpoint = "http://127.0.0.1:9100/v1/audio/transcriptions"
+fields = { response_format = "verbose_json" }
 ```
+
+CLI 的 `{audio}` 是独立的临时 WAV 路径参数，HTTP 通过 multipart 的 file 字段提交。两种方式都要返回 JSON 的 segments 数组，每段含 text 和相对片段起点的 start_ms、end_ms（或秒数 start、end）。程序或服务是否联网由它自身决定；离线需求必须在注册时保证。
 
 ```powershell
 $url = Read-Host "粘贴视频链接"
 suibili doctor
-suibili transcribe $url --account --start-ms 12000 --duration-ms 60000
+suibili transcribe $url --start-ms 12000 --duration-ms 60000
+suibili transcribe $url --provider studio
+suibili note $url --asr-fallback --provider desktop
 ```
 
-转写默认 60 秒，最长 600 秒，返回 `items` 中的原片绝对毫秒。临时音频和 SRT 自动清理。配置为 `when_no_subtitles` 且条件不满足时返回 `skipped`；只有要做对照才在 CLI 加 `--force`，它不解除后端开关、模型就绪或路由限制。更换本地路径只改配置；其它协议需要已注册适配器。仅填远端地址不会自动开通云服务。
+省略名称使用 default。CLI 的 `--provider`、MCP 的 `provider` 只对当次生效。名称只能从 doctor 列表中选，按用户要求指定，失败不换服务。笔记和智能选帧仍须显式传 `--asr-fallback` 或 `asr_fallback=true`，且确认没有字幕。
+
+直接转写默认 60 秒，最长 600 秒，items 使用原片绝对毫秒。条件不满足返回 skipped。CLI 的 `--force` 只跳过本次直接转写的字幕判断，不改变权限、开关或默认 Provider。
 
 ## codex · 把 SuiBili 接入 AI 助手
 
@@ -348,7 +352,7 @@ if ($err) { suibili logs --request-id $err[0].request_id }
 | INVALID_CURSOR | 保持原筛选条件，重新从第一页开始 |
 | MEDIA_SOURCE_REJECTED / MEDIA_TOO_LARGE | 检查分 P 与来源；超限先缩短区间，不关闭校验 |
 | FFMPEG_UNAVAILABLE / RESOLVER_UNAVAILABLE | 检查调用者实际 PATH 中的 FFmpeg 或可选 yt-dlp |
-| asr_model_not_ready / asr_disabled | 检查开关、引擎、模型和路径，不自动下载 |
+| asr_provider_unknown / asr_disabled | 用 doctor 核对注册名、默认项和启用开关 |
 | NOTE_INDEX_MISSING / NOTE_INDEX_ERROR | 核对目录和分区，再用 reindex；不要删除他人的数据库或恢复文件 |
 | NOTE_CONFLICT / NOTE_UNSAFE_PATH | 保留已有文件，检查是否有并发写入、损坏目录或链接，改用独立本地目录 |
 | LOG_UNAVAILABLE | 检查日志目录权限、锁和磁盘空间。日志失败不会撤销已完成的操作 |

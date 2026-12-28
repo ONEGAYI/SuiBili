@@ -190,8 +190,17 @@ async def test_optional_asr_adds_offset_once_to_same_video(staged, monkeypatch):
 
     smart, _, fetch, choose = staged
     reading.window_cues.return_value = ("none", None, [])
-    monkeypatch.setattr(app, "_settings", lambda: Mock(active=True, preferred="fixture"))
-    monkeypatch.setattr(asr, "build_backends", lambda config: {"fixture": object()})
+    cfg = asr.AsrConfig.model_validate(
+        {
+            "enabled": True,
+            "default": "original",
+            "providers": {
+                name: dict(type="cli", executable="/mock/program")
+                for name in ("original", "fixture")
+            },
+        }
+    )
+    monkeypatch.setattr(app, "_settings", lambda: cfg)
     voice = AsyncMock(
         return_value=asr.Transcript(
             provider="fixture",
@@ -211,9 +220,17 @@ async def test_optional_asr_adds_offset_once_to_same_video(staged, monkeypatch):
 
     monkeypatch.setattr(smart, "render", with_audio)
     data = await app.media(
-        "av42", mode="smart", start_ms=12000, duration_ms=10000, query="示例", asr_fallback=True
+        "av42",
+        mode="smart",
+        start_ms=12000,
+        duration_ms=10000,
+        query="示例",
+        asr_fallback=True,
+        provider="fixture",
     )
     assert data["signals"]["subtitle_source"] == "asr"
+    assert voice.await_args.args[0].default == data["signals"]["asr_provider"] == "fixture"
+    assert cfg.default == "original"
     assert fetch.await_count == 1 and fetch.await_args.kwargs["audio"] is True
     assert choose.call_args.kwargs["hits"] == [12500]
     assert choose.call_args.kwargs["hit_spans"] == [(12100, 12900)]
