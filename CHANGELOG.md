@@ -1,0 +1,28 @@
+# Changelog
+
+这里记录 SuiBili 使用方式的变化。开发中的条目写在顶部，正式版本按从新到旧排列。[格式和发布步骤](docs/release.md)
+
+## Unreleased - 开发中
+
+## [0.6.1] - 2026-12-28
+
+这是 SuiBili 首次在 GitHub 发布安装包。用一条命令就能装好命令行工具和 MCP 服务，不必先下载源码。
+
+### 改进
+
+**直接安装，随包查教程**
+
+- 准备好 Python 3.11 或更高版本和 uv，运行 `uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.6.1/suibili-0.6.1-py3-none-any.whl`。已经装过的用户可以在 `install` 后加 `--reinstall`。
+- 附件 `SuiBili-tutorial.md` 由同一个安装包导出。想先了解怎么用，可以直接下载阅读；安装后用 `suibili help` 按章节查阅。
+- 每次发布前，Windows 和 Linux 都会从同一个安装包启动 CLI 和 MCP，检查命令、工具和内置教程是否可用。
+
+**第一次用 SuiBili，可以从这里开始**
+
+- 从观看进度接着读，挑出关键画面，导出能跳回原片的 Markdown 笔记。只记得截图里的几个字，也能用 `suibili find` 找回来。（[图文笔记与中文检索 #1](https://github.com/ONEGAYI/SuiBili/pull/1)）
+- 运行 `suibili help layout`，让助手按跟练、对照或复习的需要另做精排版，保留原笔记。（[精排指南 #2](https://github.com/ONEGAYI/SuiBili/pull/2)）
+- 遇到没有字幕的视频，可以选用自己配置的命令行程序或本机 HTTP 服务来转写。转写默认关闭。（[语音识别配置 #3](https://github.com/ONEGAYI/SuiBili/pull/3)）
+
+> **安装范围**：截图需要另装 FFmpeg，语音识别模型不随包下载。账号登录及本机画面识字需要 Windows。
+
+<!-- 变更链接 -->
+[0.6.1]: https://github.com/ONEGAYI/SuiBili/commits/v0.6.1

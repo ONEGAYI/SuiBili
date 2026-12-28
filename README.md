@@ -6,7 +6,7 @@
 
 SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回到原片；以后只记得一句话、一个图里的术语，也能在本地查找。可以直接用命令行，也可以交给 Codex 等 AI 助手。
 
-[看效果](#demo) · [让 AI 做笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md)
+[看效果](#demo) · [让 AI 做笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
 
 <a id="demo"></a>
 
@@ -72,21 +72,22 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 | 读本人历史、使用账号字幕 | Windows 本机登录，手机上的哔哩哔哩 App |
 | 截图和识别画面文字 | PATH 中的 FFmpeg；识字需 Windows 中文 OCR |
 
-**第一步 · 安装。** 下载包含 SuiBili 的源码，在 `pyproject.toml` 所在目录打开 PowerShell：
+**第一步 · 安装**。在 PowerShell 中直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包，无需下载仓库。uv 会创建独立环境并安装依赖。
 
 ```powershell
-uv tool install .
+uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.6.1/suibili-0.6.1-py3-none-any.whl
+suibili --version
 suibili doctor
 ```
 
-**第二步 · 选一条视频。** 多分 P 请保留链接中的 `?p=`。公开试读不需要登录。
+**第二步 · 选一条视频**。多分 P 请保留链接中的 `?p=`。公开试读不需要登录。
 
 ```powershell
 $url = Read-Host "粘贴 B 站视频链接"
 suibili read $url --limit 6
 ```
 
-**第三步 · 导出再查。** 从返回的 `path` 打开笔记。只要文字，去掉 `--frames` 即可。
+**第三步 · 导出再查**。从返回的 `path` 打开笔记。只要文字，去掉 `--frames` 即可。
 
 ```powershell
 suibili note $url --frames --count 6
@@ -142,12 +143,14 @@ codex mcp add suibili --env SUIBILI_MCP_ACCESS=history,content,media,notes -- $m
 <details>
 <summary>更新、开发、语音识别与排错</summary>
 
-在已更新的源码目录运行 `uv tool install --reinstall .`，再重启使用旧版本的客户端。命令找不到时，用 `uv tool dir --bin` 查看安装位置。
+**升级已安装的工具**：退出正在使用 SuiBili 的 MCP 客户端，把上面安装命令的 `uv tool install` 换成 `uv tool install --reinstall`，后面保留新版的完整链接。用 `suibili --version` 确认版本，再重启客户端。命令找不到时，用 `uv tool dir --bin` 查看安装位置。
+
+**从源码安装**：在仓库根目录运行 `uv tool install .`，更新源码后用 `uv tool install --reinstall .`。开发与测试使用项目虚拟环境：
 
 ```powershell
 uv sync --locked
 uv run --frozen pytest -q
-uv run --frozen ruff check src tests
+uv run --frozen ruff check src tests scripts
 ```
 
 转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。遇到错误先用 `suibili logs --level error --limit 1` 找请求编号，再查 `suibili help troubleshooting`；日志按本地日历保留七天。
@@ -166,6 +169,7 @@ uv run --frozen ruff check src tests
 | 从第一条视频到掌握整套流程 | [完整使用教程](src/suibili/tutorial.md) |
 | 了解选帧和互证判据 | [智能画面](docs/v04-contract.md) |
 | 手写批注、导入已有笔记、重建索引 | [图文笔记和中文检索](docs/v05-contract.md) |
+| 记录变更、预览发布说明、发布新版本 | [发布指南](docs/release.md) |
 | 查开发约定 | [路线图](docs/roadmap.md) · [账号](docs/v01-contract.md) · [阅读](docs/v02-contract.md) · [媒体](docs/v03-contract.md) |
 
 SuiBili 基于 [agy-bili](https://github.com/HFZL4444/agy-bili/tree/cbdb805d065aa26f4f13d5e6f32c4fe28260188a) 开发，采用 [MIT 许可](LICENSE)。[上游快照](reference/agy-bili/) 仅供参考，不是安装入口。

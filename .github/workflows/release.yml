@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本（如 0.6.1，不带 v）"
+        required: true
+        type: string
+
+concurrency:
+  group: suibili-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_id: ${{ steps.candidate.outputs.artifact-id }}
+    steps:
+      - run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check main, push CI and release availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I scripts/release.py
+      - run: python scripts/changelog.py --release "$VERSION" --output dist/notes.md
+      - run: python -m pip install uv==0.11.6
+      - run: uv build --wheel
+      - run: python scripts/check_wheel.py dist/*.whl
+      - name: Export the installed tutorial
+        run: |
+          uv venv .venv --python 3.13
+          uv pip install dist/*.whl
+          .venv/bin/suibili help --export dist/SuiBili-tutorial.md
+      - id: candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: suibili-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            dist/*.whl
+            dist/SuiBili-tutorial.md
+            dist/notes.md
+
+  smoke:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v5
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist
+      - name: Install and exercise the candidate wheel
+        shell: bash
+        run: |
+          python -m venv .venv
+          py=.venv/bin/python
+          if [[ "$RUNNER_OS" == "Windows" ]]; then py=.venv/Scripts/python.exe; fi
+          "$py" -m pip install dist/*.whl
+          "$py" scripts/check_wheel.py dist/*.whl --smoke
+
+  publish:
+    needs: [build, smoke]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v5
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist
+      - name: Recheck and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release.py --publish
