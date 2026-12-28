@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "suibili"
-version = "0.6.0"
+version = "0.6.1"
 description = "SuiBili: a local-first, read-only Bilibili CLI and stdio MCP server"
 readme = "README.md"
 license = "MIT"

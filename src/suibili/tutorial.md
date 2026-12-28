@@ -141,24 +141,25 @@ suibili note $url --duration-ms 180000 `
 
 ## install · 安装、更新与检查
 
-推荐 Windows、Python 3.11 或更高版本和 uv。在已经包含 SuiBili 的仓库检出目录里操作。无需浏览器插件。不要执行上游参考目录里的安装器。
+推荐 Windows、Python 3.11 或更高版本和 uv。在 [GitHub Releases](https://github.com/ONEGAYI/SuiBili/releases/latest) 的附件里复制 `.whl` 文件的链接。下面的命令会让你粘贴链接，uv 会在独立环境中安装 CLI、MCP 和 Python 依赖。无需下载源码或浏览器插件。
 
 ```powershell
-uv tool install .
+$wheel = Read-Host "粘贴 SuiBili 的 .whl 链接或已下载的文件路径"
+uv tool install $wheel
 suibili --version
 suibili doctor
 ```
 
-如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。更新到已取得的新版本时在新版源码目录运行 `uv tool install --reinstall .`，再重启使用旧进程的客户端。
+升级时先关闭正在使用 SuiBili 的 MCP 客户端。重新执行第一行，粘贴新版链接，改用 `uv tool install --reinstall $wheel`。确认版本后再启动客户端。如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。
 
 只读文字不需要 FFmpeg。截图、音轨、片段和从视频转写需要本机 PATH 上有 FFmpeg。Windows 通过用户级 DPAPI 保存登录态；没有可用安全存储时使用匿名模式。本机 OCR 依赖 Windows 中文识别能力，不可用仍可看原图。`doctor` 只检查工具与配置，不证明登录有效、模型已就绪。
 
-开发时可改用项目虚拟环境：
+从源码安装请在 SuiBili 仓库根目录运行 `uv tool install .`，更新源码后用 `uv tool install --reinstall .`。不要执行上游参考目录里的安装器。开发时可改用项目虚拟环境：
 
 ```powershell
 uv sync --locked
 uv run --frozen suibili doctor
-uv run --frozen ruff check src tests
+uv run --frozen ruff check src tests scripts
 uv run --frozen pytest -q
 ```
 

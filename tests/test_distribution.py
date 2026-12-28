@@ -20,3 +20,11 @@ def test_package_entrypoints_and_scope():
         "suibili-mcp": "suibili.server:main",
     }
     assert data["tool"]["setuptools"]["packages"]["find"]["include"] == ["suibili*"]
+
+
+def test_quickstart_installs_this_release():
+    from suibili import __version__
+
+    wheel = f"suibili-{__version__}-py3-none-any.whl"
+    url = f"https://github.com/ONEGAYI/SuiBili/releases/download/v{__version__}/{wheel}"
+    assert f"uv tool install {url}" in (ROOT / "README.md").read_text(encoding="utf-8")
