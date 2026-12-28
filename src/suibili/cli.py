@@ -197,7 +197,10 @@ def main() -> int:
     actions = parser.add_subparsers(required=True, dest="action")
     tutorial = actions.add_parser("help", help="阅读内置教程，或导出完整 Markdown")
     tutorial.add_argument(
-        "topic", nargs="?", choices=guide.topics(), help="workflow 看图文笔记流程，all 看全文"
+        "topic",
+        nargs="?",
+        choices=guide.topics(),
+        help="workflow 看笔记流程，layout 看精排指南，all 看全文",
     )
     tutorial.add_argument(
         "--export",

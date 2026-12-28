@@ -44,6 +44,22 @@ def test_workflow_is_discoverable_without_an_account(invoke):
     assert bad.returncode != 0 and "workflow" in bad.stderr
 
 
+def test_layout_is_a_standalone_offline_chapter(invoke, tmp_path):
+    layout = invoke("help", "layout")
+    assert layout.returncode == 0, layout.stderr
+    assert layout.stdout.startswith("## layout · ")
+    assert layout.stdout in invoke("help", "all").stdout
+    assert "suibili help layout" in invoke("help").stdout
+    workflow = invoke("help", "workflow").stdout
+    assert "suibili://guide/layout" in workflow
+    assert 'bili_help(topic="layout")' in workflow
+    assert "## layout · " not in workflow
+    dest = tmp_path / "精排 指南.md"
+    assert invoke("help", "layout", "--export", str(dest)).returncode == 0
+    assert dest.read_bytes() == layout.stdout.encode("utf-8")
+    assert invoke("help", "layout", "--export", str(dest)).returncode != 0
+
+
 def test_export_is_complete_and_does_not_overwrite(invoke, tmp_path):
     target = tmp_path / "我的 教程.md"
     result = invoke("help", "--export", str(target))
@@ -68,6 +84,7 @@ def test_guide_covers_real_commands_and_sections():
     for name in (
         "start",
         "workflow",
+        "layout",
         "account",
         "reading",
         "media",

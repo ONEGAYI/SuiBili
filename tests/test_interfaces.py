@@ -70,7 +70,8 @@ async def test_stdio_contract(home):
         env={"SUIBILI_HOME": str(home), "PYTHONUTF8": "1"},
     )
     async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
-        await client.initialize()
+        hello = await client.initialize()
+        assert "layout" in hello.instructions
         tools = {t.name: t for t in (await client.list_tools()).tools}
         uri = "suibili://guide/tutorial"
         resources = {str(r.uri): r for r in (await client.list_resources()).resources}
@@ -84,6 +85,15 @@ async def test_stdio_contract(home):
         assert guide["resource"] == uri and "workflow" in guide["topics"]
         chapter = (await client.call_tool("bili_help", {"topic": "workflow"})).structuredContent
         assert chapter["markdown"] == cli("help", "workflow").stdout
+        layout_uri = "suibili://guide/layout"
+        assert resources[layout_uri].mimeType == "text/markdown"
+        layout = (await client.read_resource(resources[layout_uri].uri)).contents[0].text
+        assert layout in full and layout == cli("help", "layout").stdout
+        assert "layout" in guide["topics"] and layout_uri in chapter["markdown"]
+        assert "layout" in tools["bili_help"].description
+        by_topic = (await client.call_tool("bili_help", {"topic": "layout"})).structuredContent
+        assert by_topic["resource"] == layout_uri and by_topic["markdown"] == layout
+        assert chapter["resource"] == uri
         assert (await client.call_tool("bili_help", {"topic": "all"})).structuredContent[
             "markdown"
         ] == full
