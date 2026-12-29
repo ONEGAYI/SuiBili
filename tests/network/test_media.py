@@ -11,6 +11,7 @@ import subprocess
 import httpx
 import pytest
 
+from suibili import diagnostics
 from suibili.contracts import SuiError
 from suibili.network import Api, Network, media
 
@@ -209,7 +210,7 @@ async def test_untrusted_source_is_not_requested(tmp_path, url):
         (429, "RATE_LIMITED"),
     ],
 )
-async def test_no_redirects_or_fallback(tmp_path, status, code):
+async def test_untrusted_redirect_or_access_error_stops(tmp_path, status, code):
     calls = []
 
     def handle(req):
@@ -219,6 +220,171 @@ async def test_no_redirects_or_fallback(tmp_path, status, code):
     with pytest.raises(SuiError, match=f"^{code}$"):
         await media.fetch_streams(mock_api(dash(), handle), DETAIL, tmp_path, **SELECTION)
     assert len(calls) == 1 and not list(tmp_path.iterdir())
+
+
+MIRROR = VIDEO.replace("upos.example", "mirror")
+EXTERNAL = VIDEO.replace("upos.example.bilivideo.com", "dispatch.example.org")
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_media_redirect_preserves_range_and_pins_final_url(tmp_path, status):
+    streams, data = indexed_pair(0)
+    seen = []
+
+    def handle(req):
+        seen.append((str(req.url), req.headers["range"]))
+        assert req.headers["accept-encoding"] == "identity"
+        if len(seen) == 1:
+            return httpx.Response(status, headers={"Location": MIRROR, "Set-Cookie": "secret=x"})
+        if len(seen) == 2:
+            return httpx.Response(307, headers={"Location": "?final=1"})
+        return ranged(req, data)
+
+    result = await media.fetch_streams(mock_api(streams, handle), DETAIL, tmp_path, **SELECTION)
+    final = MIRROR.split("?")[0] + "?final=1"
+    assert [u for u, _ in seen] == [VIDEO, MIRROR, final, final]
+    assert [r for _, r in seen[:3]] == ["bytes=0-51"] * 3
+    assert seen[3][1].startswith("bytes=52-")
+    assert result["video"].read_bytes() == data
+    assert result["bytes_received"] == len(data)
+
+
+async def test_external_dispatch_uses_only_verified_same_track_backup(tmp_path):
+    streams = dash()
+    streams["video"][0]["backupUrl"] = [
+        VIDEO,
+        VIDEO.replace("private-video", "same-dispatcher"),
+        EXTERNAL,
+        MIRROR.replace("64.m4s", "other.m4s"),
+        MIRROR,
+    ]
+    seen = []
+
+    def handle(req):
+        seen.append(str(req.url))
+        if str(req.url) == VIDEO:
+            return httpx.Response(302, headers={"Location": EXTERNAL})
+        return ranged(req, b"original")
+
+    with diagnostics.operation(tmp_path, "media"):
+        result = await media.fetch_streams(mock_api(streams, handle), DETAIL, tmp_path, **SELECTION)
+        diagnostics.stage("ffmpeg")
+    assert seen == [VIDEO, MIRROR]
+    assert result["video"].read_bytes() == b"original"
+    row = diagnostics.recent(tmp_path)[-1]
+    assert row["media_redirects"] == 1 and row["media_backups"] == 1
+    assert row["media_redirect_target"] == "external"
+    assert "example.org" not in str(row) and "private" not in str(row)
+
+
+async def test_range_never_opens_an_external_start_or_forged_backup(tmp_path):
+    seen = []
+
+    def handle(req):
+        seen.append(str(req.url))
+        return httpx.Response(302, headers={"Location": EXTERNAL})
+
+    network = Network(transport=httpx.MockTransport(handle))
+    with (tmp_path / "test").open("w+b") as sink:
+        with pytest.raises(SuiError, match="^MEDIA_SOURCE_REJECTED$"):
+            await media._range(network, EXTERNAL, sink, 16, 0, 16)
+        assert not seen
+        track = media.Track(VIDEO, backups=(EXTERNAL,))
+        with pytest.raises(SuiError, match="^MEDIA_SOURCE_REJECTED$"):
+            await media._download(network, track, sink, 16, 0, 1000, None)
+    assert seen == [VIDEO]
+
+
+@pytest.mark.parametrize(
+    "status,code", [(403, "ACCESS_DENIED"), (412, "RATE_LIMITED"), (429, "RATE_LIMITED")]
+)
+async def test_redirect_never_retries_denial_or_rate_limit(tmp_path, status, code):
+    streams = dash()
+    streams["video"][0]["backup_url"] = [VIDEO.replace("upos.example", "unused")]
+    seen = []
+
+    def handle(req):
+        seen.append(str(req.url))
+        if len(seen) == 1:
+            return httpx.Response(302, headers={"Location": MIRROR})
+        return httpx.Response(status)
+
+    with pytest.raises(SuiError, match=f"^{code}$"):
+        await media.fetch_streams(mock_api(streams, handle), DETAIL, tmp_path, **SELECTION)
+    assert seen == [VIDEO, MIRROR] and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "locations,reason",
+    [
+        ([], "MEDIA_REDIRECT_INVALID"),
+        ([MIRROR, EXTERNAL], "MEDIA_REDIRECT_INVALID"),
+        (["http://mirror.bilivideo.com/a.m4s"], "MEDIA_REDIRECT_INVALID"),
+        ([MIRROR.replace(".com/", ".com:9000/")], "MEDIA_REDIRECT_INVALID"),
+        ([MIRROR.replace("https://", "https://user@")], "MEDIA_REDIRECT_INVALID"),
+        ([MIRROR + "#fragment"], "MEDIA_REDIRECT_INVALID"),
+        (["https://[bad"], "MEDIA_REDIRECT_INVALID"),
+        ([MIRROR.replace("64.m4s", "other.m4s")], "MEDIA_REDIRECT_INVALID"),
+        ([EXTERNAL], "MEDIA_REDIRECT_UNTRUSTED"),
+        ([VIDEO], "MEDIA_REDIRECT_LOOP"),
+    ],
+)
+async def test_redirect_requires_single_safe_location_on_every_hop(tmp_path, locations, reason):
+    seen = []
+
+    def handle(req):
+        seen.append(str(req.url))
+        targets = [MIRROR] if len(seen) == 1 else locations
+        return httpx.Response(302, headers=[("Location", u) for u in targets])
+
+    with pytest.raises(SuiError, match="^MEDIA_SOURCE_REJECTED$") as exc:
+        with diagnostics.operation(tmp_path, "media"):
+            await media.fetch_streams(mock_api(dash(), handle), DETAIL, tmp_path, **SELECTION)
+    assert exc.value.reason == reason
+    row = diagnostics.recent(tmp_path)[-1]
+    assert row["reason"] == reason and row["media_redirects"] == 2
+    assert row["http_status"] == 302 and "private" not in str(row)
+    assert seen == [VIDEO, MIRROR] and not (tmp_path / "video.m4s").exists()
+
+
+async def test_redirect_chain_has_hard_limit_and_never_reads_redirect_bodies(tmp_path):
+    seen = []
+    closed = []
+
+    class Unread(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            pytest.fail("redirect body must not be read")
+            yield b""
+
+        async def aclose(self):
+            closed.append(True)
+
+    def handle(req):
+        assert len(closed) == len(seen)
+        seen.append(str(req.url))
+        assert len(seen) <= 4
+        return httpx.Response(302, headers={"Location": f"?next={len(seen)}"}, stream=Unread())
+
+    with pytest.raises(SuiError) as exc:
+        await media.fetch_streams(mock_api(dash(), handle), DETAIL, tmp_path, **SELECTION)
+    assert exc.value.reason == "MEDIA_REDIRECT_LIMIT"
+    assert len(closed) == 4 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("status,code", [(200, "MEDIA_TOO_LARGE"), (206, "BAD_RESPONSE")])
+async def test_redirect_still_checks_final_budget_and_range(tmp_path, monkeypatch, status, code):
+    monkeypatch.setattr(media, "MAX_BYTES", 5)
+
+    def handle(req):
+        if str(req.url) == VIDEO:
+            return httpx.Response(302, headers={"Location": MIRROR})
+        if status == 206:
+            return httpx.Response(206, headers={"Content-Range": "bytes 1-5/6"}, content=b"wrong")
+        return httpx.Response(200, content=b"larger")
+
+    with pytest.raises(SuiError, match=f"^{code}$"):
+        await media.fetch_streams(mock_api(dash(), handle), DETAIL, tmp_path, **SELECTION)
+    assert not list(tmp_path.iterdir())
 
 
 async def test_playurl_failure_does_not_switch_resolver(tmp_path):

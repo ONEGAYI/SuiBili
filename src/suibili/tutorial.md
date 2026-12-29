@@ -362,10 +362,15 @@ if ($err) { suibili logs --request-id $err[0].request_id }
 | LOGIN_REQUIRED / SESSION_EXPIRED / SESSION_BUSY | 检查分区和授权，必要时重新扫码；有并发登录或账号切换时先等其结束 |
 | ACCESS_DENIED / RATE_LIMITED | 检查所需授权与内容权限；限流时停止，稍后再试 |
 | INVALID_CURSOR | 保持原筛选条件，重新从第一页开始 |
-| MEDIA_SOURCE_REJECTED / MEDIA_TOO_LARGE | 检查分 P 与来源；超限先缩短区间，不关闭校验 |
+| MEDIA_SOURCE_REJECTED | 查看下方媒体调度诊断；不要复制签名地址、关闭校验或改用账号重试 |
+| MEDIA_TOO_LARGE | 先缩短区间，或减少跨时段取图 |
 | FFMPEG_UNAVAILABLE / RESOLVER_UNAVAILABLE | 检查调用者实际 PATH 中的 FFmpeg 或可选 yt-dlp |
 | asr_provider_unknown / asr_disabled | 用 doctor 核对注册名、默认项和启用开关 |
 | NOTE_INDEX_MISSING / NOTE_INDEX_ERROR | 核对目录和分区，再用 reindex；不要删除他人的数据库或恢复文件 |
 | NOTE_CONFLICT / NOTE_UNSAFE_PATH | 保留已有文件，检查是否有并发写入、损坏目录或链接，改用独立本地目录 |
 | LOG_UNAVAILABLE | 检查日志目录权限、锁和磁盘空间。日志失败不会撤销已完成的操作 |
 | HELP_OUTPUT_EXISTS / HELP_EXPORT_FAILED | 换新文件名，确认父目录存在且可写 |
+
+媒体发生跳转时，结束日志的 `media_redirects` 是收到的跳转响应数，`media_redirect_target` 记录最后一次目标类别（`trusted_cdn`、`external` 或 `invalid`），`media_backups` 是改用同轨备址的次数。`external` 不表示访问了站外地址：程序只会请求合规的 CDN。日志不保存主机名、完整地址或签名。
+
+若 `reason` 为 `MEDIA_REDIRECT_INVALID`，表示跳转格式、协议、端口或路径不符合要求；`MEDIA_REDIRECT_UNTRUSTED` 表示站外调度且没有合规备址；`MEDIA_REDIRECT_LOOP` 和 `MEDIA_REDIRECT_LIMIT` 分别表示循环和超过每轨三次切换的上限。
