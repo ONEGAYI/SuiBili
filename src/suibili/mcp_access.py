@@ -6,7 +6,16 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-SCOPES = ("history", "toview", "favorites", "content", "media", "notes", "asr")
+SCOPES = (
+    "history",
+    "toview",
+    "favorites",
+    "content",
+    "media",
+    "notes",
+    "asr",
+    "favorite_proposals",
+)
 _override: ContextVar[frozenset[str] | None] = ContextVar("mcp_access", default=None)
 
 

@@ -1,0 +1,20 @@
+.approval .security {display:grid;gap:10px;color:var(--sub);padding:10px;font-size:13px;line-height:1.75}
+.security strong {font-size:16px;color:var(--ink)}
+.approval .intent {padding:17px 12px;display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.intent .route {display:flex;align-items:center;gap:8px;margin:8px 0;flex-wrap:wrap}
+.intent strong {font-size:15px}
+.intent.picked {background:#ecf8f5}
+.intent .place {color:#354d60;font-size:13px}
+.approval .intent .filler {align-self:stretch;height:auto}
+.approval .intent .check {height:68px}
+.approval header .search {min-width:150px}
+.approval .rows {touch-action:pan-y}
+.approval .intro {overflow-wrap:anywhere}
+.approval .tools span {min-width:0}
+.approval .invalid-mark {margin-bottom:4px}
+.intent:has(.cleanup-row) {padding-block:10px}
+.cleanup-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;width:88%;gap:3px 15px}
+.cleanup-row>span {grid-column:1/-1}
+.cleanup-row .invalid-mark {font-size:13px}
+.cleanup-row strong {font-weight:650}
+.approval .intent .muted {margin-top:4px}

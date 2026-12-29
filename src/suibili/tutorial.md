@@ -141,6 +141,8 @@ suibili note $url --duration-ms 180000 `
 
 ## install · 安装、更新与检查
 
+需要 Windows 收藏审批台时，优先按[仓库安装清单](https://github.com/ONEGAYI/SuiBili/blob/main/INSTALL.md)安装当前版。v0.6.1 的历史 Release 不含此功能，单看版本号无法区分。可运行 `suibili desk check` 做不弹窗的本地自检。
+
 推荐 Windows、Python 3.11 或更高版本和 uv。在 [GitHub Releases](https://github.com/ONEGAYI/SuiBili/releases/latest) 的附件里复制 `.whl` 文件的链接。下面的命令会让你粘贴链接，uv 会在独立环境中安装 CLI、MCP 和 Python 依赖。无需下载源码或浏览器插件。
 
 ```powershell
@@ -162,6 +164,17 @@ uv run --frozen suibili doctor
 uv run --frozen ruff check src tests scripts
 uv run --frozen pytest -q
 ```
+
+## favorites · 整理我的收藏
+
+Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili desk shortcuts` 创建开始菜单。界面不依赖代码仓库或 Agent 客户端。先用 `suibili desk sample` 体验模拟收藏，不需要登录。
+
+本人登录后，`suibili desk preview` 可查看真实收藏，只读浏览不会提交提案。允许 AI 提议时，给本机 stdio 服务同时授予 `favorites,favorite_proposals`。先用 `bili_list(source="favorites")` 取夹号，指定 target 查内容，按 next_cursor 续页。仅在用户要求时读取个人列表。
+
+- 用 `bili_fav_propose(changes=[...])` 投递 1–20 个不同 BV 的建议。每项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove 只需 source。夹号为 media_id。
+- `invalid_candidate=true` 的视频可另组一批 cleanup，只需 source。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
+- `suibili desk review` 默认禁写。本人可点开看来源、去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。需要实际执行时，仅由本人另行运行 `suibili desk review --enable-writes`，在系统窗口核对整批后确认。此开关不写入 MCP 配置，Agent 不代操作。
+- 移动先加到目标夹、回读核实，才从源夹移除。若结果是 partial、uncertain 或 copied，请先在 B 站核对。删除不保证能恢复。
 
 ## account · 从观看位置接着读
 
@@ -334,6 +347,7 @@ args = ["--access", "media,notes"]
 | 匿名元数据、站内搜索、热门、UP 主投稿 | bili_video、bili_search | 不需要额外授权 |
 | 分 P 字幕、章节、评论、弹幕 | bili_extract、bili_comments、bili_danmaku | 公开内容默认可读；支持账号的工具传 account=true 时另需 content |
 | 观看历史、稍后再看、收藏 | bili_list | 分别为 history、toview、favorites |
+| 仅投递与查询本地收藏提案 | bili_fav_propose、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
 | 取图、音轨和短片 | bili_media | media |
 | 本地转写 | bili_transcribe | asr |
 | 新建笔记、离线查找 | bili_note、bili_find | notes；导出截图另需 media |

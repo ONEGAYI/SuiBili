@@ -31,9 +31,14 @@ def check_archive(path: Path, *, installed: bool = False) -> tuple[str, str]:
     info = f"{stem}.dist-info"
     require(path.name == f"{stem}-py3-none-any.whl", f"expected {stem}-py3-none-any.whl")
 
-    # Allow only runtime code, the two shipped resources and setuptools metadata.
+    # Only runtime code, explicit shipped resources and setuptools metadata.
     sources = {p.relative_to(SRC).as_posix(): p for p in (SRC / "suibili").rglob("*.py")}
-    for name in ("suibili/tutorial.md", "suibili/media/ocr_win.ps1"):
+    for name in (
+        "suibili/tutorial.md",
+        "suibili/media/ocr_win.ps1",
+        "suibili/desktop/index.html",
+        "suibili/desktop/THIRD_PARTY.md",
+    ):
         sources[name] = SRC / name
     sources[f"{info}/licenses/LICENSE"] = ROOT / "LICENSE"
     required = sources.keys() | {
@@ -156,6 +161,9 @@ def run_commands(cwd: Path, version: str, tutorial: str) -> None:
     require(cli("--version").strip() == version, "wrong CLI version")
     doctor = json.loads(cli("doctor"))
     require(doctor["version"] == version and doctor["asr"]["enabled"] is False, "CLI doctor")
+    if os.name == "nt":
+        desk = json.loads(cli("desk", "check"))
+        require(desk["ready"] and desk["writes_enabled"] is False, "installed desktop")
     cli("help", "--export", "tutorial.md")
     require((cwd / "tutorial.md").read_bytes() == tutorial.encode(), "wrong CLI tutorial export")
     layout = cli("help", "layout")

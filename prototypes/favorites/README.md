@@ -1,0 +1,112 @@
+# SuiBili 收藏整理 · Windows 审批台
+
+安装见 [INSTALL.md](../../INSTALL.md)。安装后在任意目录运行 `suibili desk check` 和 `suibili desk shortcuts`，然后从开始菜单的 SuiBili 文件夹打开。
+
+看自己的收藏请双击「03 真实收藏（只读）」。这里可以切换文件夹、筛选「失效候选」、搜索、框选和反选。点击右侧箭头查看完整标题。勾选只在窗口中生效，关窗即清除。可直接运行：
+
+```powershell
+suibili desk preview
+```
+
+预览用已安装的 stdio MCP 分页读本人的收藏，不依赖任何 Agent 宿主。需要已有本机登录态，启动时只授予 favorites。只读窗口没有提案、批准或写入接口。封面只从固定图片站点匿名加载，列表与缩略图仅在内存中保留。每个收藏夹中的记录分别计数，同一视频跨夹不去重。侧栏显示已读条数；页面底部另列与已读不一致的目录数，不据此判断哪些视频失效。
+
+## 让 MCP 提议真实收藏变更
+
+使用 `(Get-Command suibili-mcp).Source` 确认已安装的启动器，参数 `--access favorites,favorite_proposals`。同时授予两项才会注册以下工具。不要把该配置与 02 演练服务混用。客户端和核对台必须是同一个 Windows 用户、同一个 SuiBili 账号和配置目录。
+
+1. `bili_list(source="favorites")` 取夹号；指定 `target` 读内容，按原样传递 `next_cursor`。可选 `include_cover=true` 返回静态封面键。所有标题、作者和提议理由都只是文本。
+2. `bili_fav_propose` 接受 `changes` 数组，每项为视频 `bvid`、操作 `action`、说明 `reason` 和所需的数字夹号。移动 move、复制 copy 需 source 和 target，加入 add 只需 target，从原夹移除 remove 只需 source。每次 1–20 个不同 BV，10 分钟过期，同账号同时一份。不改收藏夹本身。
+3. **清理失效视频**：对 `invalid_candidate=true` 的条目单独组成一批，如 `{"changes":[{"action":"cleanup","bvid":"BV0123456789","source":123,"reason":"平台标记失效"}]}`（示意编号）。必须同时有视频类型、有效 ID、平台标记 1 或 9 与失效占位标题。核对时和执行前分别核实，不凭标题或一次访问失败判断。不调用整夹清空接口。
+4. 收到提案后手动打开「04 真实提案核对（禁写）」，即 `suibili desk review`。核对台可拒绝本地提案；关窗不会批准，也不会向 B 站写入。普通入口不暴露执行方法。改选其他目标请拒绝并重新提议。
+5. 写入仅供本人在本机**另行显式开启**：由本人在 PowerShell 运行 `suibili desk review --enable-writes`。本次窗口关闭后失效。核对视频、来源、去向及公开性。所有操作默认不选，移除和清理也支持全选、反选、取消选择、拖选、框选、Shift 连选和 Ctrl+A。若已选项被筛选隐藏，先清空搜索再核对。**整批只需一次系统确认**（默认否），不逐条弹窗。MCP 不接收此开关或确认，不能代操作窗口。此路径只完成了模拟写入验证，未向真实账号执行写入。不要把核对台当作抵御同一系统用户下任意代码的隔离边界。
+6. `bili_fav_status(plan_id=...)` 返回原顺序逐项结果。移动先复制、确认目标存在后再移除原收藏。遇到变更、失败或不确定结果停止，不自动重试或回滚。若出现 partial、uncertain 或 copied，先在 B 站核对两个夹，必要时另提新案。真实移除不保证可恢复。
+
+本地提案按账号隔离并用 Windows DPAPI 保护，位于 SuiBili 配置目录的 `favorite-proposals` 下。保留最近 24 份状态记录，结束时清除请求明细，超时在下次访问时清除。窗口使用本地前端，不启动 HTTP 服务。桌面文件随 Python 包安装，不需要保留仓库。
+
+## 离线演练
+
+「01 体验收藏整理」和「02 MCP 审批台」只操作模拟收藏，不读账号、Cookie 或真实收藏。标题、封面和 UP 主均为演练素材。窗口由用户打开，不随 Agent 启停。
+
+### 先试一遍，不必配置 MCP
+
+1. 样例中有 32 条视频。移动 24 条、复制 6 条默认纳入，另有 2 条移除建议未选。左下角的「32 → 8」是默认收藏夹整理前后的预计数量，复制仍保留原件。
+2. 左侧点「数字电路」，从第一个方框拖到第三个，再按「反选」：10 条里选中 7 条。按「跳过」把它们排除在本次方案之外，再按 Ctrl+Z 撤回这次修改。
+3. 试试搜索 `FIFO`，选中后点「改去向」或「改方式」。点视频下的「理由」看原建议，右侧「…」可单独调整。「恢复建议」恢复所选视频的原始提案。
+4. 在「移除建议」里可批量选择，然后点「纳入移除」或「保留」。「核对全部」打开整份清单，不只核对当前分组或当前选择。可展开查看、返回修改，移除数量整批核对。演练待审时关窗即拒绝，超时也不会执行。
+5. 完成后可查看模拟收藏夹，或单独核对撤销提案。关闭体验窗口后，临时模拟库随之清除；重开即重置。
+
+### 选择与快捷键
+
+普通列表的勾选只用于批量编辑，**取消选择不会跳过视频**。全选、反选、取消选择和批量操作只作用于当前筛选结果。清空搜索会重新显示先前隐藏的选择。切换左侧分组会清空选择，但保留对方案的修改。
+
+| 操作 | 效果 |
+|---|---|
+| 从未选中的方框拖动 / 从已选方框拖动 | 连续选中 / 连续取消；回拉恢复越出范围的原状态，靠近边缘自动滚动 |
+| 从行内空白处拖动 | 框选；按 Ctrl 拖动可翻转框内项 |
+| Shift + 单击 / Ctrl + 单击 | 连选一段 / 切换单项 |
+| Ctrl+A / Esc | 全选当前结果 / 取消选择；拖动中按 Esc 还原 |
+| Ctrl+F / Ctrl+Z | 搜索当前列表 / 撤销上一步编辑 |
+
+## 仅开发前端时
+
+日常使用无需 Node.js。开发时在仓库根目录准备 Windows、WebView2、uv、Python 3.13、Node.js 24 和 npm，然后运行：
+
+```powershell
+uv sync --locked
+npm --prefix prototypes/favorites/ui ci
+npm --prefix prototypes/favorites/ui run build
+uv run --frozen suibili desk sample
+```
+
+前端使用 React、TypeScript、Tailwind CSS、Radix UI 和 Lucide。Vite 和 `ui/bundle.mjs` 生成 `src/suibili/desktop/index.html` 和 `THIRD_PARTY.md`，改前端后重建并随源码提交。
+
+## 从任意本地 stdio MCP 客户端演练
+
+注册**独立的演练服务**，不要覆盖现有的 suibili。以下为示例，将命令换成已安装的 suibili 绝对路径。客户端与审批台需访问同一台 Windows 电脑上的同一份演练库。
+
+```json
+{
+  "mcpServers": {
+    "suibili-fav-demo": {
+      "command": "C:/Users/your-name/.local/bin/suibili.exe",
+      "args": ["desk", "demo-mcp"]
+    }
+  }
+}
+```
+
+1. 调用 `bili_fav_sample` 查看固定样例。每份整理计划都从独立的快照开始；不会把上一份结果当作下一份的真实收藏。
+2. 调用 `bili_fav_plan`，例如：
+
+```json
+{
+  "changes": [
+    {"video":"V01","action":"move","target":"数字电路","reason":"涉及跨时钟域设计。"},
+    {"video":"V05","action":"copy","target":"待复习","reason":"调试时需要对照。"},
+    {"video":"V06","action":"remove","reason":"旧版教程，需手动判断。"}
+  ]
+}
+```
+
+3. 将返回的 `id` 作为 `plan_id` 传给 `bili_fav_submit`。只投递，不弹窗。草稿有效期 30 分钟，提交后有 5 分钟核对。重复提交不会延长倒计时。同时只处理一个待审计划，`busy=true` 时下一份仍是草稿，不要循环重试。
+4. 在本机打开 **MCP 审批台**。可以先打开等待，也可以先退出客户端再打开。窗口标题显示计划号前八位。待审时关闭窗口即拒绝；处理完成后可关闭并重新打开查看下一份。
+
+```powershell
+suibili desk inbox
+```
+
+5. 用 `bili_fav_status` 加同一编号回查 `status`、`applied` 和 `library`。以 `applied` 的实际方式和去向为准，`reason` 是最初的提议理由。需要撤销时，调用 `bili_fav_undo` 只生成反向草稿，再提交新编号并由用户单独核对。
+
+演练库默认在 `~/.suibili/demo/simulation.sqlite3`。如使用 `SUIBILI_DEMO_HOME`，服务与审批台必须使用同一绝对目录。不会修改现有 MCP 配置。MCP 工具没有批准入口；本机同一用户下的任意程序仍可能操纵界面或改文件，因此不能视作强身份认证。演练队列和真实提案相互隔离。
+
+## 不打扰当前桌面的测试
+
+```powershell
+npm --prefix prototypes/favorites/ui test
+.venv/Scripts/python.exe -B prototypes/favorites/test_desktop.py
+.venv/Scripts/python.exe -B prototypes/favorites/test_desktop.py --preview-only
+.venv/Scripts/python.exe -B prototypes/favorites/test_desktop.py --approval-only
+.venv/Scripts/python.exe -B prototypes/favorites/test_desktop.py --mixed-only
+```
+
+第一条只测选择逻辑。其余命令各自创建独立 Win32 测试桌面，不切换桌面。测试进程先核对桌面名，失败即停；鼠标和键盘事件只发给测试窗口的 WebView2 实例。直接运行 pytest 时窗口用例默认跳过。`--interaction-only` 单测演练交互；`--preview-only` 使用合成大列表；`--approval-only` 使用临时账号桩、HTTP 模拟传输和模拟系统确认。桌面测试日志位于工作树 `.evidence/SuiBiliTest_*.log`，截图位于 `.evidence/react/`。

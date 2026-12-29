@@ -29,3 +29,22 @@ jobs:
       - run: uv sync --locked --python ${{ matrix.python-version }}
       - run: uv run --frozen ruff check src tests scripts
       - run: uv run --frozen pytest -q
+      - if: matrix.os == 'windows-latest' && matrix.python-version == '3.13'
+        run: uv run --frozen pytest -q prototypes/favorites/test_demo.py prototypes/favorites/test_review.py prototypes/favorites/test_live.py
+
+  desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: prototypes/favorites/ui
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --replace-registry-host=always --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: git diff --exit-code --stat -- ../../../src/suibili/desktop/

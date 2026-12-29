@@ -198,7 +198,7 @@ def _help_command(topic: str | None, export: Path | None) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="suibili", description="SuiBili · B 站只读工具")
+    parser = argparse.ArgumentParser(prog="suibili", description="SuiBili · 视频阅读与收藏整理")
     parser.add_argument("--version", action="version", version=__version__)
     actions = parser.add_subparsers(required=True, dest="action")
     tutorial = actions.add_parser("help", help="阅读内置教程，或导出完整 Markdown")
@@ -218,6 +218,16 @@ def main() -> int:
     actions.add_parser("login", help="打开本机独立扫码窗口（Windows）")
     actions.add_parser("logout", help="删除本地登录态，不撤销远端会话")
     actions.add_parser("doctor", help="离线检查安装与 ASR 配置")
+    desk = actions.add_parser("desk", help="本机收藏审批台（默认禁写）", allow_abbrev=False)
+    desk.add_argument(
+        "mode",
+        nargs="?",
+        default="review",
+        choices=["review", "preview", "sample", "inbox", "demo-mcp", "check", "shortcuts"],
+    )
+    desk.add_argument(
+        "--enable-writes", action="store_true", help="仅 review：允许本次窗口在用户系统确认后写入"
+    )
     mcp = actions.add_parser("mcp", help="启动只读 stdio MCP 服务", allow_abbrev=False)
     mcp_access.add_option(mcp)
     logs = actions.add_parser("logs", help="查看最近 7 天的本地诊断事件")
@@ -233,6 +243,12 @@ def main() -> int:
     _media_commands(actions)
     _note_commands(actions)
     args = parser.parse_args()
+    if args.action == "desk":
+        if args.enable_writes and args.mode != "review":
+            desk.error("只有 review 可手动开启写入")
+        from .desktop import launch
+
+        return launch(args.mode, enable_writes=args.enable_writes)
     if args.action == "help":
         return _help_command(args.topic, args.export)
     if args.action == "logs":

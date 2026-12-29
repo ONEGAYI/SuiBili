@@ -147,7 +147,12 @@ async def _content(account: bool) -> ReadingApi:
 
 @public
 async def list_videos(
-    *, source: str, target: int | None = None, limit: int = 10, cursor: str | None = None
+    *,
+    source: str,
+    target: int | None = None,
+    limit: int = 10,
+    cursor: str | None = None,
+    include_cover: bool = False,
 ) -> Result:
     if source not in {"history", "toview", "favorites"} or (
         target is not None and source != "favorites"
@@ -163,6 +168,7 @@ async def list_videos(
         target=target,
         limit=limit,
         cursor=scope.open(cursor) if cursor is not None else None,
+        include_cover=include_cover,
     )
     if result.get("next_cursor") is not None:
         result["next_cursor"] = scope.seal(result["next_cursor"])

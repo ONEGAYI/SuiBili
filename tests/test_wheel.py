@@ -22,7 +22,7 @@ def wheel(tmp_path):
         files = {
             path.relative_to(SRC).as_posix(): path.read_bytes().replace(b"\r\n", b"\n")
             for path in (SRC / "suibili").rglob("*")
-            if path.suffix in {".py", ".ps1", ".md"}
+            if path.suffix in {".py", ".ps1", ".md", ".html"}
         }
         files.update(
             {
@@ -74,6 +74,9 @@ def test_static_gate_needs_only_stdlib_and_handles_checkout_line_endings(wheel):
     [
         ("suibili/tutorial.md", None),
         ("suibili/media/ocr_win.ps1", None),
+        ("suibili/desktop/index.html", None),
+        ("suibili/desktop/index.html", "<html>old</html>"),
+        ("suibili/desktop/THIRD_PARTY.md", None),
         ("suibili/server.py", "# stale"),
         (f"{INFO}/licenses/LICENSE", None),
         (f"{INFO}/METADATA", "Name: suibili\nVersion: 1.2.3.4\nRequires-Python: >=3.11\n"),

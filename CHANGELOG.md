@@ -6,6 +6,9 @@
 
 ### 新增
 
+- Windows 安装包带有收藏审批台和开始菜单入口，可查真实封面、筛选失效候选，支持拖选、框选、反选与批量核对。按仓库地址安装时可直接使用内置界面。
+- 授予 `favorites,favorite_proposals` 后，MCP 可投递并回查本地提案。写入默认关闭，只有用户在独立窗口显式开启并确认后才可变更真实收藏。
+
 - 当客户端不传环境变量时，可用 `suibili-mcp --access favorites,asr` 或 `suibili mcp --access favorites,asr` 指定权限。显式参数优先，不与原环境变量合并。
 - `bili_doctor` 新增 `mcp_access`，无需读取个人数据就能确认当前服务实际获得的权限。
 

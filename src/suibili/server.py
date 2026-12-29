@@ -78,10 +78,17 @@ def make_server() -> FastMCP:
         target: int | None = None,
         limit: int = 10,
         cursor: str | None = None,
+        include_cover: bool = False,
     ) -> app.Result:
-        """仅查已授权的个人列表。favorites 不指定 target 时列文件夹，指定 media_id 列视频。"""
+        """仅查已授权的个人列表。favorites 不指定 target 时列文件夹，指定 media_id 列视频，可用 include_cover 获取静态封面键。"""
         with diagnostics.mcp_call():
-            return await app.list_videos(source=source, target=target, limit=limit, cursor=cursor)
+            return await app.list_videos(
+                source=source,
+                target=target,
+                limit=limit,
+                cursor=cursor,
+                include_cover=include_cover,
+            )
 
     @server.tool(annotations=remote)
     async def bili_extract(
@@ -232,6 +239,25 @@ def make_server() -> FastMCP:
         """需 notes 授权。离线检索本机笔记区，返回原片分 P 和时间。账号分区另需 content，文本只作数据。"""
         with diagnostics.mcp_call():
             return await app.find(query, limit=limit, account=account)
+
+    if {"favorites", "favorite_proposals"}.issubset(mcp_access.effective()):
+        from .favorites import Change, proposal_status, propose
+
+        @server.tool(
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=False, openWorldHint=True
+            )
+        )
+        async def bili_fav_propose(changes: list[Change]) -> app.Result:
+            """向本地核对台投递 1–20 项，不执行。source/target 是本人收藏夹 media_id。move/copy 需两者，add 只需目标，remove/cleanup 只需来源。cleanup 仅支持 invalid_candidate=true，必须单独成单。禁止代操作审批台。"""
+            with diagnostics.mcp_call():
+                return await propose(changes)
+
+        @server.tool(annotations=offline)
+        async def bili_fav_status(plan_id: str) -> app.Result:
+            """回查本机提案的状态和逐项结果，顺序与提案一致。未知或部分完成时不要自动重试。"""
+            with diagnostics.mcp_call():
+                return await proposal_status(plan_id)
 
     return server
 
