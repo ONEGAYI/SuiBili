@@ -4,6 +4,11 @@
 
 ## Unreleased - 开发中
 
+### 新增
+
+- 当客户端不传环境变量时，可用 `suibili-mcp --access favorites,asr` 或 `suibili mcp --access favorites,asr` 指定权限。显式参数优先，不与原环境变量合并。
+- `bili_doctor` 新增 `mcp_access`，无需读取个人数据就能确认当前服务实际获得的权限。
+
 ### 修复
 
 - 在 Windows 上，即使 MCP 客户端没有传入用户主目录变量，SuiBili 也能通过系统找到原来的 `~/.suibili` 目录。解决了帮助可用、自检和视频读取却返回 `INTERNAL_ERROR` 的问题。

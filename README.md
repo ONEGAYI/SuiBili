@@ -118,9 +118,18 @@ codex mcp add suibili -- $mcp
 codex mcp add suibili --env SUIBILI_MCP_ACCESS=history,content,media,notes -- $mcp
 ```
 
-仅在需要时另加 `toview`、`favorites` 或 `asr`。用 `codex mcp get suibili` 确认配置，重载客户端后让助手调用 `bili_help(topic="workflow")`。支持资源的客户端也可以直接读 `suibili://guide/tutorial`。 精排指南可以单独读取：`suibili://guide/layout`。
+**客户端不传环境变量时**，可以在已有服务的启动参数中指定权限。例如，只允许读取收藏和使用语音识别：
 
-其他客户端使用 `suibili-mcp` 的绝对路径、空参数，或 `suibili` 加参数 `mcp`。只给可信客户端开放权限：工具返回的文字会进入客户端上下文。MCP 不负责扫码、续期或注销。
+```toml
+# 在现有 [mcp_servers.suibili] 的 command 下添加
+args = ["--access", "favorites,asr"]
+```
+
+先用 `suibili mcp --help` 确认安装版支持 `--access`。该参数覆盖环境变量，不合并。重启服务后，请助手调用 `bili_doctor`，查看 `mcp_access` 是否符合预期。`[]` 表示未授予额外权限；字段缺失时检查是否仍在运行旧版。
+
+其他客户端也可用 `suibili mcp --access favorites,asr`。只给可信客户端开放权限：工具返回的文字会进入客户端上下文。MCP 不负责扫码、续期或注销。
+
+做笔记时让助手调用 `bili_help(topic="workflow")`。支持资源的客户端也可以直接读 `suibili://guide/tutorial`，精排指南见 `suibili://guide/layout`。
 
 </details>
 

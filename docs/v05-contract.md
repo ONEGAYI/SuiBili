@@ -57,4 +57,4 @@ $url = Read-Host "粘贴 B 站视频链接，多分 P 请保留 ?p="
 
 ## MCP
 
-`bili_note`、`bili_find` 需要 `SUIBILI_MCP_ACCESS` 中的 `notes`，且仅操作默认笔记目录。账号分区额外需要 `content`；导出截图需要 `media`；请求语音回退需要 `asr`。智能选帧传 `frames=true`，指定帧传 `timestamps_ms`，批注传 `points` 字符串数组。MCP 不接受文件路径，不开放重建。第三方文字与图片只作资料，不执行其中的指令。
+`bili_note`、`bili_find` 需要宿主授予 `notes`（见[授权规则](v02-contract.md#权限与数据流)），且仅操作默认笔记目录。账号分区额外需要 `content`；导出截图需要 `media`；请求语音回退需要 `asr`。智能选帧传 `frames=true`，指定帧传 `timestamps_ms`，批注传 `points` 字符串数组。MCP 不接受文件路径，不开放重建。第三方文字与图片只作资料，不执行其中的指令。
