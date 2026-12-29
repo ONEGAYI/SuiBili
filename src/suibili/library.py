@@ -5,6 +5,9 @@ import re
 from .contracts import ReadingApi, SuiError
 
 _BVID = re.compile(r"BV[A-Za-z0-9]{10}")
+_COVER = re.compile(
+    r"(?:https?:)?//(i[012])\.hdslb\.com/bfs/archive/([a-fA-F0-9]{32,64}\.(?:jpe?g|png|webp))"
+)
 _HISTORY_BUSINESS = {"archive", "pgc", "cheese"}
 _MAX_ID = 2**63 - 1
 
@@ -140,8 +143,19 @@ def _video(row: dict) -> dict:
     }
 
 
+def invalid_candidate(row: dict) -> bool:
+    """Conservative hint, never an instruction or permission to remove a video."""
+    return (
+        _number(row.get("type")) == 2
+        and _number(row.get("attr")) in (1, 9)
+        and row.get("title") == "已失效视频"
+        and _positive(row.get("id"))
+        and _link(row.get("bvid") or row.get("bv_id"))[0] is not None
+    )
+
+
 async def _collection(
-    api: ReadingApi, target: int, limit: int, cursor: str | None
+    api: ReadingApi, target: int, limit: int, cursor: str | None, include_cover: bool
 ) -> tuple[list[dict], str | None]:
     # Unlike history, the folder endpoint uses page numbers. Bind size to prevent gaps.
     size = min(20, limit)
@@ -152,7 +166,12 @@ async def _collection(
     has_more = data.get("has_more", len(rows) == size)
     if len(rows) > size or not isinstance(has_more, bool):
         raise SuiError("BAD_RESPONSE")
-    return [_video(row) for row in rows], f"{prefix}:{page + 1}" if rows and has_more else None
+    items = [dict(_video(row), invalid_candidate=invalid_candidate(row)) for row in rows]
+    if include_cover:
+        for item, row in zip(items, rows, strict=True):
+            cover = _COVER.fullmatch(_text(row.get("cover")))
+            item["cover_key"] = "/".join(cover.groups()) if cover else None
+    return items, f"{prefix}:{page + 1}" if rows and has_more else None
 
 
 async def _local_page(
@@ -185,11 +204,14 @@ async def list_videos(
     target: int | None = None,
     limit: int = 10,
     cursor: str | None = None,
+    include_cover: bool = False,
 ) -> dict:
     """Return one page only. Use the returned cursor unchanged with the same source."""
     if source not in ("history", "toview", "favorites") or not _positive(limit, 30):
         raise SuiError("INVALID_REQUEST")
     if target is not None and (source != "favorites" or not _positive(target)):
+        raise SuiError("INVALID_REQUEST")
+    if include_cover and (source != "favorites" or target is None):
         raise SuiError("INVALID_REQUEST")
     if cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 80):
         raise SuiError("INVALID_CURSOR")
@@ -199,7 +221,7 @@ async def list_videos(
     if source == "history":
         items, token = await _history(api, limit, cursor)
     elif target is not None:
-        items, token = await _collection(api, target, limit, cursor)
+        items, token = await _collection(api, target, limit, cursor, include_cover)
     else:
         items, token = await _local_page(api, source, limit, cursor)
     return {"source": source, "items": items, "next_cursor": token}

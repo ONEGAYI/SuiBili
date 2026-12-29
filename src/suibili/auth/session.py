@@ -4,6 +4,7 @@ import asyncio
 import math
 import re
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 from time import time
 from urllib.parse import parse_qs, urlsplit
@@ -247,6 +248,17 @@ class Session:
                     self._store.save(state)
                 raise
             return {"SESSDATA": state.ticket}
+
+    @contextmanager
+    def favorite_lease(self, expected_space: str):
+        """Only after a local user decision. Hold the session lock through verification."""
+        if diagnostics.is_mcp():
+            raise SuiError("ACCESS_DENIED")
+        with self._store.locked():
+            state = self._store.load()
+            if not expected_space or state.expired or state.note_space != expected_space:
+                raise SuiError("SESSION_BUSY")
+            yield state.cookies()
 
     async def _check(self, state: Credentials) -> Credentials:
         cookies = state.cookies()

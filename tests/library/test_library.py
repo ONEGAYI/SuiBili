@@ -177,3 +177,63 @@ async def test_folder_content_bound_to_folder_and_server_page_size():
         call("favorites", media_id=812, ps=1, pn=1, platform="web"),
         call("favorites", media_id=812, ps=1, pn=2, platform="web"),
     ]
+
+
+async def test_cover_projection_is_opt_in_and_drops_arbitrary_addresses():
+    image = "a" * 40 + ".jpg"
+    url = f"i1.hdslb.com/bfs/archive/{image}"
+    values = [
+        "http://" + url,
+        "//" + url,
+        "https://" + url,
+        "https://" + url + "?secret=x",
+        "https://evil.invalid/" + url,
+        DECOY,
+        None,
+        "https://i1.hdslb.com/bfs/archive/../x.jpg",
+    ]
+    data = {"medias": [{"cover": v, "bv_id": BV} for v in values]}
+    args = dict(source="favorites", target=123, limit=20)
+    basic = await list_videos(client(data), **args)
+    assert all("cover_key" not in row for row in basic["items"])
+    result = await list_videos(client(data), include_cover=True, **args)
+    assert [row["cover_key"] for row in result["items"]] == ["i1/" + image] * 3 + [None] * 5
+    with pytest.raises(SuiError, match="INVALID_REQUEST"):
+        await list_videos(client(), source="history", include_cover=True)
+
+
+async def test_cover_option_still_obeys_favorites_grant(tmp_path, monkeypatch):
+    from suibili import app, mcp_access, server
+
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    read = AsyncMock(return_value={"medias": [{"title": "课程", "bv_id": BV}]})
+    monkeypatch.setattr(app.Api, "get", read)
+    access = AsyncMock(return_value={"SESSDATA": "unit-test"})
+    monkeypatch.setattr(app.Session, "cookies", access)
+    service = server.make_server()
+    args = {"source": "favorites", "target": 812, "include_cover": True}
+    with mcp_access.override(frozenset()):
+        _, reply = await service.call_tool("bili_list", args)
+        assert reply == {"error": "ACCESS_DENIED"}
+        access.assert_not_awaited()
+    with mcp_access.override(frozenset({"favorites"})):
+        _, reply = await service.call_tool("bili_list", args)
+        assert reply["items"][0]["cover_key"] is None
+        access.assert_awaited_once_with(refresh=False)
+
+
+async def test_invalid_cleanup_needs_exact_video_type_identity_and_platform_evidence():
+    row = dict(id=1123, type=2, bvid=BV, title="已失效视频", attr=9)
+    variants = [
+        row,
+        row | {"attr": 1},
+        row | {"title": "正常视频"},
+        row | {"attr": 0},
+        row | {"attr": True},
+        row | {"id": None},
+        row | {"type": 12},
+        row | {"bvid": None},
+        row | {"attr": 99},
+    ]
+    page = await list_videos(client({"medias": variants}), source="favorites", target=8, limit=20)
+    assert [v["invalid_candidate"] for v in page["items"]] == [True, True] + [False] * 7

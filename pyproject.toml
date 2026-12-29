@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "suibili"
 version = "0.6.1"
-description = "SuiBili: a local-first, read-only Bilibili CLI and stdio MCP server"
+description = "SuiBili: local-first Bilibili CLI, stdio MCP and Windows favorites desk"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -19,6 +19,7 @@ dependencies = [
     "cryptography>=44",
     "pydantic>=2.7,<3",
     "pywin32>=308; sys_platform == 'win32'",
+    "pywebview==6.2.1; sys_platform == 'win32'",
 ]
 
 [dependency-groups]
@@ -38,6 +39,7 @@ include = ["suibili*"]
 [tool.setuptools.package-data]
 "suibili" = ["tutorial.md"]
 "suibili.media" = ["*.ps1"]
+"suibili.desktop" = ["index.html", "THIRD_PARTY.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
