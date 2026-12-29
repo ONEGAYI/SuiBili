@@ -19,11 +19,33 @@ P = ParamSpec("P")
 Result = dict[str, Any]
 
 
+def _profile() -> Path:
+    try:
+        profile = Path.home()
+    except RuntimeError:
+        profile = None
+    if profile is not None and profile.is_absolute():
+        return profile
+
+    # Some Windows stdio hosts omit USERPROFILE and HOMEPATH. Ask Windows for
+    # the same user's profile, never the working directory or a temp folder.
+    if os.name != "nt":
+        raise SuiError("INVALID_HOME")
+    import pywintypes
+    from win32com.shell import shell
+
+    try:
+        return Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Profile))
+    except (OSError, pywintypes.com_error, pywintypes.error):
+        raise SuiError("INVALID_HOME") from None
+
+
 def home() -> Path:
     override = os.environ.get("SUIBILI_HOME")
-    if not override:
-        return Path.home() / ".suibili"
-    path = Path(override).expanduser()
+    try:
+        path = Path(override).expanduser() if override else _profile() / ".suibili"
+    except RuntimeError:
+        raise SuiError("INVALID_HOME") from None
     if not path.is_absolute():
         raise SuiError("INVALID_HOME")
     return path

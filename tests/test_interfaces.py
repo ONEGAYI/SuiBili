@@ -43,6 +43,77 @@ def test_doctor_rejects_bad_config_without_echoing_it(home):
     assert "PRIVATE_MARKER" not in result.stderr + result.stdout
 
 
+@pytest.fixture
+def stripped_windows_env(monkeypatch):
+    if os.name != "nt":
+        pytest.skip("Windows profile lookup")
+    for key in (
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "HOME",
+        "APPDATA",
+        "SUIBILI_HOME",
+        "SUIBILI_MCP_ACCESS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+async def test_mcp_without_profile_env_reuses_existing_home(
+    stripped_windows_env, tmp_path, monkeypatch
+):
+    from win32com.shell import shell
+
+    from suibili import __version__, app, diagnostics
+
+    profile = tmp_path / "用户名"
+    data = profile / ".suibili"
+    data.mkdir(parents=True)
+    native = Mock(return_value=str(profile))
+    monkeypatch.setattr(shell, "SHGetKnownFolderPath", native)
+    video = AsyncMock(return_value={"title": "公开内容"})
+    monkeypatch.setattr(app.Network, "video", video)
+    with diagnostics.mcp_call():
+        assert (await app.doctor()).get("version") == __version__
+        assert await app.video("av42") == {"title": "公开内容"}
+        assert await app.list_videos(source="history") == {"error": "ACCESS_DENIED"}
+    native.assert_called_with(shell.FOLDERID_Profile)
+    video.assert_awaited_once_with("av42")
+    assert app.home() == data
+    assert {r["operation"] for r in diagnostics.recent(data)} == {"doctor", "video", "list_videos"}
+
+
+async def test_invalid_profile_fails_closed(stripped_windows_env, tmp_path, monkeypatch):
+    from win32com.shell import shell
+
+    from suibili import app
+
+    monkeypatch.chdir(tmp_path)
+    native = Mock(side_effect=OSError("PRIVATE_MARKER"))
+    monkeypatch.setattr(shell, "SHGetKnownFolderPath", native)
+    assert await app.doctor() == {"error": "INVALID_HOME"}
+    native.side_effect = None
+    native.return_value = "relative"
+    assert await app.doctor() == {"error": "INVALID_HOME"}
+    assert not list(tmp_path.iterdir())
+
+
+def test_profile_precedence(stripped_windows_env, tmp_path, monkeypatch):
+    from win32com.shell import shell
+
+    from suibili import app
+    from suibili.contracts import SuiError
+
+    monkeypatch.setattr(shell, "SHGetKnownFolderPath", pytest.fail)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert app.home() == tmp_path / ".suibili"
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path / "custom"))
+    assert app.home() == tmp_path / "custom"
+    monkeypatch.setenv("SUIBILI_HOME", "relative")
+    with pytest.raises(SuiError, match="INVALID_HOME"):
+        app.home()
+
+
 async def test_reading_is_anonymous_and_failures_are_sanitized(home, monkeypatch):
     from suibili import app
     from suibili.contracts import SuiError
