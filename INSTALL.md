@@ -7,7 +7,8 @@
 ## 1. 确定目标与安装方式
 
 - Windows 桌面完整版：推荐 64 位 Python 3.13、[uv](https://docs.astral.sh/uv/getting-started/installation/)、Git 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。uv 可按需获取 Python。无权安装缺少的前置软件时先说明缺哪一项。其他系统只装 CLI/MCP，不承诺桌面和登录功能。
-- 先看 `uv tool list --show-paths` 和 `Get-Command suibili,suibili-mcp -All`，记录原始来源与注册方式。首次找不到命令很正常。升级前保留回退来源；不要杀掉在用的客户端或删除登录目录。遇到文件占用请用户停止相应服务后再切换。
+- 先看 `uv tool list --show-paths` 和 `Get-Command suibili,suibili-mcp -All`，记录原始来源、Python 路径与注册方式。首次找不到命令很正常。
+- **Windows 升级前先停用相关服务**。保留原安装来源用于回退，请用户关闭审批台并停止各宿主的 SuiBili 服务，用 `Get-Process suibili,suibili-mcp -ErrorAction SilentlyContinue` 检查是否仍有占用；使用 Python 模块启动的实例还要在对应宿主确认。若仍在用，暂缓重装，不要杀客户端或删除登录目录。uv 可能先移除部分旧文件，再因启动器被锁而报错，不能靠重试解决占用。
 - **不要从旧 Release 猜版本**。已发布的 v0.6.1 不含审批台。安装当前仓库用下面的 Git 地址；指定提交时把 `main` 换成核实过的提交号。仓库已克隆时也可在根目录将 Git 地址换成 `.`，不是 `reference/` 或 `prototypes/`。不要用 editable 安装。
 
 ```powershell
@@ -24,7 +25,7 @@ if ($LASTEXITCODE) { throw "请先修复审批台依赖" }
 & $cli desk shortcuts
 ```
 
-已有 uv 安装时在 `tool install` 后加 `--reinstall`。若使用现成的新版 wheel，可用其绝对路径替换 Git 地址。无需 npm、Node、项目虚拟环境或常驻网页服务。PATH 不生效时先用以上绝对路径；需要长期加入 PATH 时由用户决定是否运行 `uv tool update-shell`。
+已有 uv 安装且已解除占用时在 `tool install` 后加 `--reinstall`，尽量沿用原解释器。若使用现成的新版 wheel，可用其绝对路径替换 Git 地址。无需 npm、Node、项目虚拟环境或常驻网页服务。PATH 不生效时先用以上绝对路径；需要长期加入 PATH 时由用户决定是否运行 `uv tool update-shell`。
 
 `desk check` 不弹窗、不登录。Windows 应为 `ready: true`、`writes_enabled: false`。若 `webview2` 为假，请安装或修复官方运行时；若 `ui_bundled`、`pythonw` 或 `pywebview` 为假，排查安装来源及解释器。没有 `desk` 命令通常是旧包或 PATH 指向另一份安装，不能只看版本号。创建的四个快捷方式位于开始菜单的 SuiBili 目录；前两个为演练，03 和 04 分别为真实收藏只读浏览、禁写核对。升级后重新运行 `desk shortcuts`。
 
