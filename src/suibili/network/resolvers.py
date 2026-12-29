@@ -20,6 +20,7 @@ _CDN = re.compile(r"(?:[a-z0-9-]{1,63}\.)+bilivideo\.(?:(?:com|cn)(?::(?:443|448
 class Track:
     url: str = field(repr=False)
     index_end: int | None = None
+    backups: tuple[str, ...] = field(default=(), repr=False)
 
 
 def _trusted(url: object) -> bool:
@@ -39,17 +40,14 @@ def _trusted(url: object) -> bool:
     )
 
 
-def _source(entry: dict) -> str | None:
-    # Preflight only: never retry another URL after the CDN sees a request.
+def _sources(entry: dict) -> tuple[str, ...]:
+    # Keep addresses inside this DASH representation. Never synthesize a signed URL.
     candidates = [entry.get(key) for key in ("baseUrl", "base_url", "url")]
     for key in ("backupUrl", "backup_url"):
         backups = entry.get(key)
         if isinstance(backups, list):
             candidates.extend(backups)
-    for url in candidates:
-        if _trusted(url):
-            return url
-    return None
+    return tuple(dict.fromkeys(url for url in candidates if _trusted(url)))
 
 
 def _positive(value) -> float:
@@ -67,7 +65,7 @@ def _choose(entries: list, kind: str, *, bvid: str, cid: int) -> Track:
     if not isinstance(entries, list) or not entries:
         raise SuiError("MEDIA_UNAVAILABLE")
     usable = [
-        (item, source)
+        (item, sources)
         for item in entries
         if isinstance(item, dict)
         and not item.get("has_drm")
@@ -75,18 +73,18 @@ def _choose(entries: list, kind: str, *, bvid: str, cid: int) -> Track:
         and item.get("bvid", bvid) == bvid
         and item.get("cid", cid) == cid
         and (item.get("mimeType") or item.get("mime_type") or f"{kind}/mp4") == f"{kind}/mp4"
-        and (source := _source(item))
+        and (sources := _sources(item))
     ]
     if not usable:
         raise SuiError("MEDIA_SOURCE_REJECTED")
-    selected, url = min(usable, key=lambda pair: quality(pair[0]))
+    selected, sources = min(usable, key=lambda pair: quality(pair[0]))
     segment = selected.get("SegmentBase") or selected.get("segment_base")
     end = None
     if isinstance(segment, dict):
         index = segment.get("indexRange") or segment.get("index_range")
         if isinstance(index, str) and re.fullmatch(r"[0-9]{1,10}-[0-9]{1,10}", index):
             end = int(index.split("-")[1]) + 1
-    return Track(url, end)
+    return Track(sources[0], end, sources[1:])
 
 
 async def _yt_dlp(bvid: str, page: int) -> dict:

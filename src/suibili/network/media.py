@@ -1,8 +1,11 @@
 """Bounded anonymous CDN fetch. Only local, caller-owned paths leave this module."""
 
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import BinaryIO
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -11,15 +14,105 @@ from suibili.contracts import SuiError
 
 from . import Network, sidx
 from .api import Api
-from .resolvers import Track, resolve
+from .resolvers import Track, _trusted, resolve
 
 MAX_BYTES = 96 * 1024**2
 _PROBE = 64 * 1024
+_MAX_REDIRECTS = 3
+
+
+def _redirect_target(response: httpx.Response, current: str) -> str | None:
+    locations = response.headers.get_list("location")
+    if response.status_code not in (301, 302, 303, 307, 308) or len(locations) != 1:
+        return None
+    location = locations[0]
+    if (
+        not location
+        or len(location) > 16384
+        or not location.isascii()
+        or not location.isprintable()
+        or any(char in location for char in (" ", "\\", "#"))
+        or location.startswith("///")
+    ):
+        return None
+    try:
+        raw = urlsplit(location)
+        if raw.scheme and not raw.netloc:
+            return None
+        target = urljoin(current, location)
+        parts = urlsplit(target)
+        if (
+            parts.scheme != "https"
+            or parts.username is not None
+            or not parts.hostname
+            or len(target) > 16384
+            or parts.path != urlsplit(current).path
+            or (parts.port not in (None, 443) and not _trusted(target))
+        ):
+            return None
+    except ValueError:
+        return None
+    return target
+
+
+class _Route:
+    """Keep one bounded route per track, including the index and later byte ranges."""
+
+    def __init__(self, track: Track):
+        if not _trusted(track.url):
+            raise SuiError("MEDIA_SOURCE_REJECTED")
+        self.url = track.url
+        self.backups = tuple(url for url in track.backups if _trusted(url))
+        self.visited = {track.url}
+
+    def redirect(self, response: httpx.Response) -> None:
+        target = _redirect_target(response, self.url)
+        if target is None:
+            diagnostics.media_redirect("invalid")
+            raise SuiError("MEDIA_SOURCE_REJECTED", reason="MEDIA_REDIRECT_INVALID")
+
+        trusted = _trusted(target)
+        kind = "trusted_cdn" if trusted else "external"
+        if target in self.visited:
+            diagnostics.media_redirect(kind)
+            raise SuiError("MEDIA_SOURCE_REJECTED", reason="MEDIA_REDIRECT_LOOP")
+        if len(self.visited) > _MAX_REDIRECTS:
+            diagnostics.media_redirect(kind)
+            raise SuiError("MEDIA_SOURCE_REJECTED", reason="MEDIA_REDIRECT_LIMIT")
+        if not trusted:
+            # Do not contact an external Location. Use only a prevalidated alternate
+            # from the same representation and path, preferring another CDN host.
+            current = urlsplit(self.url)
+            target = min(
+                (
+                    u
+                    for u in self.backups
+                    if u not in self.visited and urlsplit(u).path == current.path
+                ),
+                key=lambda u: urlsplit(u).hostname == current.hostname,
+                default=None,
+            )
+            if target is None:
+                diagnostics.media_redirect(kind)
+                raise SuiError("MEDIA_SOURCE_REJECTED", reason="MEDIA_REDIRECT_UNTRUSTED")
+        diagnostics.media_redirect(kind, backup=not trusted)
+        self.visited.add(target)
+        self.url = target
+
+
+@asynccontextmanager
+async def _open_range(
+    network: Network, route: _Route, headers: dict[str, str]
+) -> AsyncIterator[httpx.Response]:
+    while True:
+        async with network._open("GET", route.url, headers=headers, timeout=60) as response:
+            if not response.is_redirect:
+                yield response
+                return
+            route.redirect(response)
 
 
 def _size(response: httpx.Response, start: int, stop: int, total: int | None) -> tuple[int, int]:
-    if response.is_redirect:
-        raise SuiError("MEDIA_SOURCE_REJECTED")
     if response.status_code not in (200, 206):
         raise SuiError("HTTP_ERROR")
     if response.headers.get("content-encoding", "identity").lower() != "identity":
@@ -54,7 +147,7 @@ def _size(response: httpx.Response, start: int, stop: int, total: int | None) ->
 
 async def _range(
     network: Network,
-    url: str,
+    url: str | _Route,
     sink: BinaryIO,
     budget: int,
     start: int,
@@ -63,7 +156,8 @@ async def _range(
 ) -> tuple[int, int]:
     """Range bytes are never auto-decoded, trusted by length alone, or buffered in full."""
     headers = {"Range": f"bytes={start}-{stop - 1}", "Accept-Encoding": "identity"}
-    async with network._open("GET", url, headers=headers, timeout=60) as response:
+    route = _Route(Track(url)) if isinstance(url, str) else url
+    async with _open_range(network, route, headers) as response:
         length, size = _size(response, start, stop, total)
         if length <= 0:
             raise SuiError("BAD_RESPONSE")
@@ -95,7 +189,8 @@ async def _download(
     if budget <= 0:
         raise SuiError("MEDIA_TOO_LARGE")
     probe = track.index_end if track.index_end and track.index_end <= 1024**2 else _PROBE
-    received, total = await _range(network, track.url, sink, budget, 0, min(probe, budget))
+    route = _Route(track)
+    received, total = await _range(network, route, sink, budget, 0, min(probe, budget))
     if received == total:
         return received
     sink.seek(0)
@@ -104,7 +199,7 @@ async def _download(
     if selected is None:
         if total > budget:
             raise SuiError("MEDIA_TOO_LARGE")
-        await _range(network, track.url, sink, budget - received, received, total, total)
+        await _range(network, route, sink, budget - received, received, total, total)
         return total
 
     # The original index's byte offsets are stale once intervening fragments are
@@ -121,7 +216,7 @@ async def _download(
             continue
         if end - begin > budget - received:
             raise SuiError("MEDIA_TOO_LARGE")
-        count, _ = await _range(network, track.url, sink, budget - received, begin, end, total)
+        count, _ = await _range(network, route, sink, budget - received, begin, end, total)
         received += count
     return received
 

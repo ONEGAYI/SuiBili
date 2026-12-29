@@ -151,6 +151,9 @@ class _Trace:
     http_status: int | None = None
     api_code: int | None = None
     warned: bool = False
+    media_redirects: int = 0
+    media_backups: int = 0
+    media_redirect_target: str | None = None
 
     def record(self, event: str, code: str, reason: str | None = None) -> None:
         row = {
@@ -168,6 +171,12 @@ class _Trace:
             "http_status": self.http_status,
             "api_code": self.api_code,
         }
+        if self.media_redirects:
+            row.update(
+                media_redirects=self.media_redirects,
+                media_redirect_target=self.media_redirect_target,
+                media_backups=self.media_backups,
+            )
         try:
             day = _today()
             with _locked(self.folder):
@@ -228,6 +237,13 @@ def stage(name: str) -> None:
     if trace := _current.get():
         trace.stage = name if name in _STAGES else "other"
         trace.http_status = trace.api_code = None
+
+
+def media_redirect(target: str, *, backup: bool = False) -> None:
+    if trace := _current.get():
+        trace.media_redirects += 1
+        trace.media_redirect_target = target if target in {"trusted_cdn", "external"} else "invalid"
+        trace.media_backups += int(backup)
 
 
 def http_status(value: int) -> None:
