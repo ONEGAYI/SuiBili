@@ -316,6 +316,15 @@ codex mcp add suibili --env SUIBILI_MCP_ACCESS=history,content,media,notes -- $m
 
 其它客户端用 `suibili-mcp` 的绝对路径、空参数，或 `suibili` 的绝对路径加参数 `mcp`。环境变量只设在该服务。使用项目环境时指向 `.venv/Scripts/suibili-mcp.exe`。让客户端重新加载服务后，用 `bili_doctor` 确认版本，用 `bili_help` 查看可用入口。无需把 Cookie 或本机配置交给模型。
 
+已经注册过服务？在桌面客户端的「设置 → MCP 服务器」中编辑已有的 `suibili`，或检查同一台主机的 `~/.codex/config.toml`。例如，只给公开内容加上截图和笔记能力，可在已有服务下配置下列环境变量，保存后重启该服务。已有同名表时只改值，不要重复添加。
+
+```toml
+[mcp_servers.suibili.env]
+SUIBILI_MCP_ACCESS = "media,notes"
+```
+
+自检和匿名读取视频不需要这个变量。不同执行环境可能收到不同的变量；请在实际使用的会话里验证。需要笔记时，可用 `bili_find` 查一个无关的测试词；返回 `ACCESS_DENIED` 表示该进程没有获得 `notes` 授权。
+
 从 `bili_help(topic="workflow")` 开始做笔记。需要 HTML 阅读版时，单读 `suibili://guide/layout` 或 `bili_help(topic="layout")` 即可取得精排指南。两份资源都是离线 Markdown；读取指南不会导出文件，也不授予助手文件写入权限。
 
 | 操作 | 工具 | 授权 |
@@ -347,6 +356,7 @@ if ($err) { suibili logs --request-id $err[0].request_id }
 | 现象或代码 | 处理 |
 | --- | --- |
 | AUTH_RESPONSE_INVALID | 看同一 request_id 的阶段；二维码主机、路径或键不符时停止扫码，不关闭校验 |
+| INVALID_HOME | 检查 `SUIBILI_HOME` 是否为绝对路径。未设置时，Windows 会在缺少主目录变量时查询当前用户的系统配置文件目录；若仍无法定位，请显式指定原有的 `.suibili` 目录 |
 | QR_DISPLAY_UNAVAILABLE / LOGIN_EXPIRED | 检查交互式桌面和 Tcl/Tk，重新执行 login；取消后也可重新运行 |
 | LOGIN_REQUIRED / SESSION_EXPIRED / SESSION_BUSY | 检查分区和授权，必要时重新扫码；有并发登录或账号切换时先等其结束 |
 | ACCESS_DENIED / RATE_LIMITED | 检查所需授权与内容权限；限流时停止，稍后再试 |
