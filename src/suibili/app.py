@@ -7,7 +7,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, ParamSpec
 
-from . import __version__, asr, diagnostics
+from . import __version__, asr, diagnostics, mcp_access
 from .auth import Session
 from .contracts import ReadingApi, SuiError
 from .cursors import PrivateCursors
@@ -92,7 +92,7 @@ async def video(url: str, *, account: bool = False) -> Result:
 async def doctor() -> Result:
     diagnostics.stage("asr_config")
     settings = _settings()
-    return {
+    result = {
         "version": __version__,
         "log_retention_days": diagnostics.RETENTION_DAYS,
         "session_store": "windows_dpapi" if os.name == "nt" else "unsupported",
@@ -100,6 +100,9 @@ async def doctor() -> Result:
         "asr_engines_installed_by_suibili": False,
         "media": {"ffmpeg": bool(shutil.which("ffmpeg")), "yt_dlp": bool(shutil.which("yt-dlp"))},
     }
+    if diagnostics.is_mcp():
+        result["mcp_access"] = mcp_access.effective()
+    return result
 
 
 def _settings() -> asr.AsrConfig:
@@ -108,9 +111,7 @@ def _settings() -> asr.AsrConfig:
 
 
 def _permitted(scope: str) -> bool:
-    return not diagnostics.is_mcp() or scope in {
-        s.strip() for s in os.environ.get("SUIBILI_MCP_ACCESS", "").split(",")
-    }
+    return not diagnostics.is_mcp() or scope in mcp_access.effective()
 
 
 def _grant(scope: str) -> None:

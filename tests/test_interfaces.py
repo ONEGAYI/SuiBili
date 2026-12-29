@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -129,6 +131,68 @@ async def test_reading_is_anonymous_and_failures_are_sanitized(home, monkeypatch
     assert await app.video("anything") == {"error": "INVALID_VIDEO"}
 
 
+def mcp_launcher():
+    name = "suibili-mcp.exe" if os.name == "nt" else "suibili-mcp"
+    return str(Path(sysconfig.get_path("scripts")) / name)
+
+
+@pytest.mark.parametrize(
+    "direct,arguments,environment,expected",
+    [
+        (True, ["--access", "asr, favorites,asr"], None, ["favorites", "asr"]),
+        (False, ["--access=asr,favorites"], "history,notes", ["favorites", "asr"]),
+        (True, ["--access", "favorites"], "asr,history", ["favorites"]),
+        (False, [], "asr, PRIVATE_MARKER, asr", ["asr"]),
+    ],
+)
+async def test_mcp_access_is_effective_not_additive(home, direct, arguments, environment, expected):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    env = {"SUIBILI_HOME": str(home), "PYTHONUTF8": "1"}
+    if environment is not None:
+        env["SUIBILI_MCP_ACCESS"] = environment
+    server = StdioServerParameters(
+        command=mcp_launcher() if direct else sys.executable,
+        args=arguments if direct else ["-m", "suibili", "mcp", *arguments],
+        env=env,
+        cwd=home,
+    )
+    async with stdio_client(server) as (reader, writer), ClientSession(reader, writer) as client:
+        await client.initialize()
+        info = (await client.call_tool("bili_doctor", {})).structuredContent
+        assert info["mcp_access"] == expected
+        assert "PRIVATE_MARKER" not in str(info)
+        assert ("providers" in info["asr"]) == ("asr" in expected)
+        # Empty home: an authorized call reaches the local login check, never Bilibili.
+        for source in ("history", "favorites"):
+            reply = await client.call_tool("bili_list", {"source": source})
+            code = "LOGIN_REQUIRED" if source in expected else "ACCESS_DENIED"
+            assert reply.structuredContent == {"error": code}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--access", ""],
+        ["--access", "history,,notes"],
+        ["--access", "asr,PRIVATE_MARKER"],
+        ["--access", "asr", "--access", "history"],
+        ["--acc", "history"],
+    ],
+)
+def test_bad_mcp_access_never_starts_or_falls_back(home, args):
+    result = subprocess.run(
+        [mcp_launcher(), *args],
+        env={**os.environ, "SUIBILI_MCP_ACCESS": "history"},
+        input=b"",
+        capture_output=True,
+        timeout=15,
+    )
+    assert result.returncode == 2 and not result.stdout
+    assert b"PRIVATE_MARKER" not in result.stderr
+
+
 async def test_stdio_contract(home):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -214,6 +278,8 @@ async def test_stdio_contract(home):
             denied = await client.call_tool(name, {"url": "av42"})
             assert denied.structuredContent == {"error": "ACCESS_DENIED"}
         assert set(tools["bili_video"].inputSchema["properties"]) == {"url"}
+        for tool in tools.values():
+            assert not {"access", "mcp_access"} & set(tool.inputSchema["properties"])
         assert "account" not in tools["bili_search"].inputSchema["properties"]
         denied = await client.call_tool("bili_list", {"source": "history"})
         assert denied.structuredContent == {"error": "ACCESS_DENIED"}
@@ -223,6 +289,7 @@ async def test_stdio_contract(home):
         assert invalid.structuredContent == {"error": "INVALID_VIDEO"}
         info = await client.call_tool("bili_doctor", {})
         assert not info.isError and info.structuredContent["version"] == __version__
+        assert info.structuredContent["mcp_access"] == []
         assert not info.structuredContent["asr"]["enabled"]
         assert "providers" not in info.structuredContent["asr"]
         assert str(home) not in str(info)

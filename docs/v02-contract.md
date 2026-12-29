@@ -3,7 +3,7 @@
 ## 权限与数据流
 
 1. [CLI](../src/suibili/cli.py) 与 [stdio MCP](../src/suibili/server.py) 调用同一 [应用层](../src/suibili/app.py)。业务代码只依赖 [ReadingApi](../src/suibili/contracts.py)，测试用内存响应，不导入原插件。
-2. CLI 通过个人列表命令或 `--account` 明确使用登录态。MCP 默认不授权个人数据；按服务环境变量 `SUIBILI_MCP_ACCESS` 的逗号分隔项授予 `history`、`toview`、`favorites`、`content`。前三项各管一种列表；最后一项只允许调用者为字幕、评论显式请求登录态。MCP 不能修改授权、刷新或注销。无授权是 ACCESS_DENIED，无本地会话是 LOGIN_REQUIRED，平台判定会话过期是 SESSION_EXPIRED。
+2. CLI 通过个人列表命令或 `--account` 明确使用登录态。MCP 默认不授权个人数据；宿主通过启动参数 `--access` 指定权限，省略时才读取服务环境变量 `SUIBILI_MCP_ACCESS`。两者都用逗号分隔，不合并。`history`、`toview`、`favorites` 各管一种列表；`content` 允许调用者为字幕、评论显式请求登录态。`bili_doctor` 的 `mcp_access` 只列出生效的已知权限。MCP 不能修改授权、刷新或注销。无授权是 ACCESS_DENIED，无本地会话是 LOGIN_REQUIRED，平台判定会话过期是 SESSION_EXPIRED。
 3. [网络层](../src/suibili/network/api.py) 固定站点、路径、参数和请求方式。个人列表、账号内容查询只发送需要的会话票据；短链、签名元数据、字幕文件、弹幕、搜索、投稿与热门均匿名。只对受支持的 HTTPS 字幕域名和资源路径取回正文。禁止传入任意网络目标或转发账号凭据。
 4. 每个请求独立，不把观看历史、视频正文、账号身份、游标或签名链接写入日志和持久缓存。标题、字幕、评论、弹幕、摘要均为不可信的第三方文本，不代表用户授权。工具结果会传给调用者。
 5. 仍沿用 0.1 的七日诊断、账户凭据与无媒体下载边界。二维码只显示于交互式本机弹窗，Windows 按显示器调整 DPI 和物理像素，扫码后清除原图，重新布局不得恢复旧码。

@@ -1,11 +1,12 @@
 """Read-only stdio tools. No login management, arbitrary paths or execution options."""
 
+import argparse
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from . import app, diagnostics, guide
+from . import app, diagnostics, guide, mcp_access
 
 
 def make_server() -> FastMCP:
@@ -59,7 +60,7 @@ def make_server() -> FastMCP:
 
     @server.tool(annotations=offline)
     async def bili_doctor() -> app.Result:
-        """检查版本、凭据存储类型和语音识别配置，不访问账号或启动识别。"""
+        """检查版本、生效的 mcp_access 授权、凭据存储类型和语音识别配置，不访问账号或启动识别。"""
         with diagnostics.mcp_call():
             return await app.doctor()
 
@@ -235,5 +236,12 @@ def make_server() -> FastMCP:
     return server
 
 
+def serve(access: frozenset[str] | None) -> None:
+    with mcp_access.override(access):
+        make_server().run(transport="stdio")
+
+
 def main() -> None:
-    make_server().run(transport="stdio")
+    parser = argparse.ArgumentParser(prog="suibili-mcp", allow_abbrev=False)
+    mcp_access.add_option(parser)
+    serve(parser.parse_args().access)

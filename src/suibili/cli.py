@@ -7,7 +7,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from . import __version__, app, diagnostics, guide
+from . import __version__, app, diagnostics, guide, mcp_access
 from .contracts import SuiError
 from .qr_window import QrWindow
 
@@ -218,7 +218,8 @@ def main() -> int:
     actions.add_parser("login", help="打开本机独立扫码窗口（Windows）")
     actions.add_parser("logout", help="删除本地登录态，不撤销远端会话")
     actions.add_parser("doctor", help="离线检查安装与 ASR 配置")
-    actions.add_parser("mcp", help="启动只读 stdio MCP 服务")
+    mcp = actions.add_parser("mcp", help="启动只读 stdio MCP 服务", allow_abbrev=False)
+    mcp_access.add_option(mcp)
     logs = actions.add_parser("logs", help="查看最近 7 天的本地诊断事件")
     logs.add_argument("--level", choices=["info", "error"], help="按级别过滤")
     logs.add_argument("--request-id", help="跟踪同一次调用")
@@ -248,9 +249,9 @@ def main() -> int:
         return 0
     try:
         if args.action == "mcp":
-            from .server import main as serve
+            from .server import serve
 
-            serve()
+            serve(args.access)
             return 0
         result = asyncio.run(_dispatch(**vars(args)))
     except KeyboardInterrupt:
