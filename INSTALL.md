@@ -54,7 +54,7 @@ args = ["--access", "favorites,favorite_proposals"]
 ## 3. 验收与交接
 
 1. 离开仓库，在普通目录确认 CLI 与桌面自检仍可运行。仅在用户同意打开窗口或隔离桌面时试用 `suibili desk sample`。不要用读取真实个人数据或写入来冒充安装检查。
-2. 重新加载对应服务或新建会话。在**每个目标宿主**调用 `bili_doctor` 核对 `mcp_access`，允许提案时应看到 `bili_fav_propose` 和 `bili_fav_status`，没有批准工具。若仍是旧进程，明确标成“配置已改，等待重载”，不能把磁盘配置当作生效结果。若仅能独立启动配置做握手，也应注明。
-3. `suibili desk preview` 浏览真实收藏，`suibili desk review` 查看待审提案。仅在用户需要账号功能时由本人运行 `suibili login` 扫码；不读取或传递 Cookie。没有登录不妨碍安装验收。写入关闭，具体操作和批量复核见 `suibili help favorites`。
+2. 重新加载对应服务或新建会话。在**每个目标宿主**调用 `bili_doctor` 核对 `mcp_access`，允许提案时应看到 `bili_fav_propose`、`bili_fav_open` 和 `bili_fav_status`，没有批准工具。若仍是旧进程，明确标成“配置已改，等待重载”，不能把磁盘配置当作生效结果。若仅能独立启动配置做握手，也应注明。
+3. 提交提案默认在 MCP 所在的 Windows 桌面打开审批台。用户需要重开时，由 Agent 用 `bili_fav_open` 打开原单，不让用户输入命令。写入默认关闭，系统确认只授权当次勾选项。仅在用户需要账号功能时由本人运行 `suibili login` 扫码；没有登录不妨碍安装验收。操作详情见 `suibili help favorites`。
 4. 截图、音轨和短片另需 PATH 中的 FFmpeg；OCR 依赖 Windows 语言组件。转写服务需另行配置，不自动安装模型或启动付费服务。用 `suibili doctor` 报告可用性，不把可选项缺失说成核心安装失败。
 5. 交付实际安装来源、两条启动器路径、开始菜单位置、每个宿主的权限和重载状态。升级失败先恢复原注册项并按记录的安装来源重装旧包。卸载时只移除对应 MCP 项、本工具创建的快捷方式和 `uv tool uninstall suibili`，保留笔记与账号数据。

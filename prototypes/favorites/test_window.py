@@ -307,8 +307,8 @@ def test_real_reviewer_after_stdio_exit(tmp_path):
     assert db.status(key)["status"] == "undone"
 
 
-@pytest.mark.parametrize("mode", ["sample", "inbox", "preview", "review"])
-def test_shortcut_entry(mode, tmp_path):
+@pytest.mark.parametrize("mode", ["sample", "inbox", "preview", "review", "handoff"])
+def test_shortcut_entry(mode, tmp_path, monkeypatch):
     """Run the actual pythonw command; only close a matching window on this private desktop."""
     import win32api
     import win32con
@@ -319,14 +319,23 @@ def test_shortcut_entry(mode, tmp_path):
 
     assert isolated()
     desktop = os.environ["SUIBILI_QA_DESKTOP"]
-    from suibili.desktop import shortcut_specs
+    from suibili.desktop import request_review, shortcut_specs
 
     interpreter = Path(os.environ.get("SUIBILI_QA_PYTHON", sys.executable))
-    pythonw, args = next(v for v in shortcut_specs(interpreter).values() if v[1][-1] == mode)
+    if mode == "handoff":
+        # Capture the production pythonw command and start it explicitly on the QA desktop.
+        commands = []
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen", lambda cmd, **kw: commands.append(cmd))
+            assert request_review("abcd1234" * 4, tmp_path / "empty") == "requested"
+        pythonw, *args = commands[0]
+    else:
+        pythonw, args = next(v for v in shortcut_specs(interpreter).values() if v[1][-1] == mode)
     command = subprocess.list2cmdline([str(pythonw), *args])
     prefix = {
         "preview": "SuiBili  ·  真实收藏 / 只读",
         "review": "SuiBili  ·  真实提案核对 / 禁写",
+        "handoff": "SuiBili  ·  收藏审批台 / ABCD1234",
     }.get(mode, "SuiBili  ·  收藏整理")
     startup = win32process.STARTUPINFO()
     startup.lpDesktop = desktop
@@ -370,7 +379,7 @@ def test_shortcut_entry(mode, tmp_path):
         assert len(found) == 1, found
         hwnd, title = next(iter(found.items()))
         assert " / " in title and (not key or key[:8].upper() in title), title
-        if mode in {"preview", "review"}:
+        if mode in {"preview", "review", "handoff"}:
             assert win32event.WaitForSingleObject(process, 1700) == win32event.WAIT_TIMEOUT
             assert not (tmp_path / "empty" / "session.dpapi").exists()
         win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)

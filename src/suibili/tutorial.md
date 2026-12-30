@@ -20,6 +20,7 @@ suibili read $url --limit 6
 | 为笔记另做 HTML 精排阅读版（可选） | `suibili help layout` |
 | 安装、升级、启动与自检 | `suibili help install` |
 | 扫码、找回观看位置、稍后再看、收藏 | `suibili help account` |
+| AI 整理收藏、打开审批台、批量确认 | `suibili help favorites` |
 | 读字幕、翻页、搜索视频、查评论和弹幕 | `suibili help reading` |
 | 智能选帧、定点截图、核词、音频和短片 | `suibili help media` |
 | 手写批注、离线查笔记、恢复索引 | `suibili help notes` |
@@ -173,7 +174,8 @@ Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili de
 
 - 用 `bili_fav_propose(changes=[...])` 投递 1–20 个不同 BV 的建议。每项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove 只需 source。夹号为 media_id。
 - `invalid_candidate=true` 的视频可另组一批 cleanup，只需 source。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
-- `suibili desk review` 默认禁写。本人可点开看来源、去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。需要实际执行时，仅由本人另行运行 `suibili desk review --enable-writes`，在系统窗口核对整批后确认。此开关不写入 MCP 配置，Agent 不代操作。
+- 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)`，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
+- 看封面、标题和去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。点「确认执行」后，系统窗口只为本批勾选项请求一次写入许可。取消可继续改选，关窗不会批准。开始菜单「04 真实提案核对（禁写）」仍只供查看和拒绝。
 - 移动先加到目标夹、回读核实，才从源夹移除。若结果是 partial、uncertain 或 copied，请先在 B 站核对。删除不保证能恢复。
 
 ## account · 从观看位置接着读
@@ -347,7 +349,7 @@ args = ["--access", "media,notes"]
 | 匿名元数据、站内搜索、热门、UP 主投稿 | bili_video、bili_search | 不需要额外授权 |
 | 分 P 字幕、章节、评论、弹幕 | bili_extract、bili_comments、bili_danmaku | 公开内容默认可读；支持账号的工具传 account=true 时另需 content |
 | 观看历史、稍后再看、收藏 | bili_list | 分别为 history、toview、favorites |
-| 仅投递与查询本地收藏提案 | bili_fav_propose、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
+| 投递、重开审批台、查询本地收藏提案 | bili_fav_propose、bili_fav_open、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
 | 取图、音轨和短片 | bili_media | media |
 | 本地转写 | bili_transcribe | asr |
 | 新建笔记、离线查找 | bili_note、bili_find | notes；导出截图另需 media |

@@ -1,12 +1,15 @@
-"""Opt-in local approval desk. No command accepts a plan ID or approval on behalf of a user."""
+"""Independent local approval desk. A handoff identifies a plan, never a decision."""
 
 import asyncio
+import re
+import sys
 from collections import Counter
 from threading import Lock
 
 from suibili.contracts import SuiError
 from suibili.favorites import local_reviewer
 
+from .live import Feed, duration
 from .window import shell
 
 
@@ -33,7 +36,7 @@ def native_confirmation(window, items):
         text += f"从「{label}」({fid}) 移出 {n} 条\n"
     if any(r.change.action in ("remove", "cleanup") for r in items):
         text += "移除后不保证可以恢复。\n"
-    text += "\n" + "  ".join(r.change.bvid for r in items) + "\n\n确认执行已核对的这些变更？"
+    text += "\n" + "  ".join(r.change.bvid for r in items) + "\n\n允许本次写入并执行所选变更？"
     result = win32gui.MessageBox(
         window.native.Handle.ToInt64(),
         text,
@@ -43,9 +46,12 @@ def native_confirmation(window, items):
     return result == win32con.IDYES
 
 
-def approval_window(checker=None, *, enabled=False):
+def approval_window(checker=None, *, enabled=False, request_id=None):
     title = "SuiBili  ·  真实提案核对 / " + ("允许写入" if enabled else "禁写")
+    if request_id:
+        title = "SuiBili  ·  收藏审批台 / " + request_id[:8].upper()
     win = shell(title)
+    images = Feed()
     guard = Lock()
     closed = False
     loaded = None
@@ -58,12 +64,19 @@ def approval_window(checker=None, *, enabled=False):
             try:
                 if checker is None:
                     checker = asyncio.run(
-                        local_reviewer(enabled, lambda items: native_confirmation(win, items))
+                        local_reviewer(
+                            enabled,
+                            lambda items: native_confirmation(win, items),
+                            request_id=request_id,
+                        )
                     )
                 if closed:
                     return {"status": "empty"}
                 result = asyncio.run(checker.open())
                 if result["status"] == "pending":
+                    for row, item in zip(result["rows"], checker.checked, strict=True):
+                        images.keys[row["bvid"]] = item.cover_key
+                        row["time"] = duration(item.duration)
                     loaded = result
                 return result
             except SuiError as exc:
@@ -84,7 +97,9 @@ def approval_window(checker=None, *, enabled=False):
                 if indices is None:
                     loaded = checker.reject()
                 elif loaded and loaded["status"] == "pending":
-                    loaded = asyncio.run(checker.execute(indices))
+                    receipt = asyncio.run(checker.execute(indices))
+                    if receipt["status"] != "pending":
+                        loaded = receipt
                 else:
                     raise SuiError("ACCESS_DENIED")
             except Exception:
@@ -105,6 +120,7 @@ def approval_window(checker=None, *, enabled=False):
     def closing():
         nonlocal closed
         closed = True
+        images.stopped.set()
         if checker is not None:
             checker.cancel()
         if not guard.acquire(blocking=False):
@@ -113,15 +129,21 @@ def approval_window(checker=None, *, enabled=False):
             return not loaded
         guard.release()
 
-    win.expose(proposal, decline)
-    if enabled:
+    win.expose(proposal, decline, images.covers)
+    if enabled or request_id:
         win.expose(execute)
     win.events.closing += closing
     return win
 
 
-def run(enabled=False):
+def run(enabled=False, *, request_id=None):
     import webview
 
-    approval_window(enabled=enabled)
+    approval_window(enabled=enabled, request_id=request_id)
     webview.start(gui="edgechromium")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or not re.fullmatch(r"[0-9a-f]{32}", sys.argv[1]):
+        raise SystemExit(2)
+    run(request_id=sys.argv[1])

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, ChevronRight, CircleOff, GalleryVerticalEnd, ImageOff, Search, ShieldCheck, X } from 'lucide-react'
+import { ArrowUp, ChevronRight, CircleOff, GalleryVerticalEnd, Search, ShieldCheck, X } from 'lucide-react'
+import { Cover, useCovers, type CoverReader } from './Cover'
 import { Brand, Folder } from './Art'
 import { SelectionBar, Tick } from './Shared'
 import { usePicker } from './usePicker'
@@ -7,40 +8,10 @@ import './library.css'
 
 type Video = {id:string; title:string; uploader:string; time:string; folder:number; available:boolean; invalid?:boolean; bvid?:string}
 type Feed = {folders:{title:string; count:number|null}[]; rows:Video[]; done:boolean; error:string}
-interface Reader {
+interface Reader extends CoverReader {
   favorites(offset:number):Promise<Feed>
-  covers(ids:string[]):Promise<Record<string,string|null>>
 }
 const height=96
-
-// Only request the current viewport and a short buffer; fast scrollbar drags skip intermediate pages.
-function useCovers(api: Reader, ids:string[]) {
-  const cache = useRef(new Map<string,string|null>())
-  const [images,show] = useState<Record<string,string|null>>({})
-  const wanted = ids.join(',')
-  const updating=useRef(false)
-  const [revision,setRevision]=useState(0)
-  useEffect(()=>{
-    const timer=setTimeout(async ()=>{
-      if(updating.current) return
-      const misses=ids.filter(id=>!cache.current.has(id)).slice(0,16)
-      if(!misses.length) return
-      updating.current=true
-      try {
-        const result=await api.covers(misses)
-        misses.forEach(id=>cache.current.set(id,result[id]??null))
-      } catch {
-        misses.forEach(id=>cache.current.set(id,null))
-      } finally {
-        updating.current=false
-        show(Object.fromEntries(ids.map(id=>[id,cache.current.get(id)??null])))
-        setRevision(v=>v+1)
-      }
-    },85)
-    return ()=>clearTimeout(timer)
-  },[wanted,revision])
-  return (id:string)=>cache.current.get(id)??images[id]
-}
 
 export function Library() {
   const api=window.pywebview.api as unknown as Reader
@@ -65,7 +36,7 @@ export function Library() {
   const first=Math.max(0,Math.floor(view.top/height)-3)
   const last=Math.min(rows.length,Math.ceil((view.top+view.h)/height)+3)
   const mounted=rows.slice(first,last)
-  const image=useCovers(api,mounted.map(v=>v.id))
+  const image=useCovers(api,mounted.map(v=>v.id),85)
   const current=folder===-2?'失效候选':folder<0?'全部收藏':data.folders[folder]?.title
   const listed=folder===-2?null:folder<0?data.folders.reduce((n,f)=>n+(f.count??0),0):data.folders[folder].count
   const count=folder===-2?invalid:folder<0?data.rows.length:counts[folder]
@@ -150,10 +121,7 @@ export function Library() {
             <div className="marquee-origin"/>
             <Tick id={'pick-'+v.id} label={'选择：'+v.title} on={picked.has(v.id)}
               click={e=>{if(!e.detail) picker.toggle(v.id,e.shiftKey)}}/>
-            <div className="cover">
-              {image(v.id)?<img alt="" src={image(v.id)!} draggable={false}/>:<ImageOff size={18}/>}
-              {v.time && <span>{v.time}</span>}
-            </div>
+            <Cover src={image(v.id)} time={v.time}/>
             <div className="description">
               <div className="title" title={v.title}>{v.title}</div>
               <div className="meta flex items-center gap-2">

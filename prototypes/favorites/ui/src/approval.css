@@ -1,20 +1,39 @@
-.approval .security {display:grid;gap:10px;color:var(--sub);padding:10px;font-size:13px;line-height:1.75}
-.security strong {font-size:16px;color:var(--ink)}
-.approval .intent {padding:17px 12px;display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-.intent .route {display:flex;align-items:center;gap:8px;margin:8px 0;flex-wrap:wrap}
-.intent strong {font-size:15px}
-.intent.picked {background:#ecf8f5}
-.intent .place {color:#354d60;font-size:13px}
-.approval .intent .filler {align-self:stretch;height:auto}
-.approval .intent .check {height:68px}
-.approval header .search {min-width:150px}
-.approval .rows {touch-action:pan-y}
-.approval .intro {overflow-wrap:anywhere}
+.approval .rail .brand {height:84px}
+.approval .routes {padding:0 11px;overflow-wrap:anywhere;scrollbar-width:thin}
+.routes section {padding:16px 0 19px;border-top:1px solid #dfe7eb}
+.routes h2 {display:flex;align-items:center;justify-content:space-between;color:var(--deep);font-size:14px;font-weight:600}
+.routes h2 span {font-weight:500;color:var(--sub);font-size:13px}
+.routes .place {margin-top:9px;font-weight:600;font-size:15px;line-height:1.5}
+.routes .place small {display:block;font-size:12px;font-weight:400;color:var(--sub);margin-top:2px}
+.routes svg {margin:8px 0;color:var(--muted)}
+.routes svg+.place {margin-top:0}
+.approval header {height:84px}
+.approval header .search {min-width:145px}
+.approval .intro {overflow-wrap:anywhere;display:flex;align-items:center;gap:8px;line-height:1.5}
+.approval .intro[data-status=applied] {color:var(--deep)}
 .approval .tools span {min-width:0}
-.approval .invalid-mark {margin-bottom:4px}
-.intent:has(.cleanup-row) {padding-block:10px}
-.cleanup-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;width:88%;gap:3px 15px}
-.cleanup-row>span {grid-column:1/-1}
-.cleanup-row .invalid-mark {font-size:13px}
-.cleanup-row strong {font-weight:650}
-.approval .intent .muted {margin-top:4px}
+.approval .intent {padding:13px 9px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);
+  overflow-wrap:anywhere;border-radius:8px}
+.intent[data-video]:hover {background:#f6f9fa}
+.intent.picked,.intent.picked:hover {background:#ecf8f5;border-color:#d7ece8}
+.approval .intent .filler {align-self:stretch;height:auto;flex:0 0 24px}
+.approval .intent .check {height:68px;touch-action:none}
+.approval .intent .cover {width:clamp(96px,11vw,128px);margin:0 2px 0 0}
+.intent-text {flex:1;min-width:0}
+.intent strong {font-size:15px;line-height:1.45;font-weight:600}
+.intent .meta {display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:4px 0}
+.intent .why {color:var(--sub);font-size:13px;line-height:1.45}
+.intent .route {width:clamp(124px,16vw,198px);font-size:13px;line-height:1.55;color:#354d60}
+.intent .route b {color:var(--teal);font-weight:600}
+.intent .route div {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px}
+.intent .route svg {color:var(--muted)}
+.intent .outcome {font-size:13px;min-width:3em;color:var(--muted)}
+.intent .outcome.applied {color:var(--deep);font-weight:600}
+.intent .outcome.uncertain,.intent .outcome.copied {color:#a24923}
+@media(max-width:960px){
+  .approval .intent {gap:8px;padding-inline:6px}
+  .approval .intent .filler {min-width:15px;flex-basis:15px}
+  .approval header {gap:12px}
+  .intent .meta {gap:4px 9px}
+  .intent .route {width:112px}
+}

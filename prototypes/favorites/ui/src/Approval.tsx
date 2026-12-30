@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, LockKeyhole, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react'
+import { ArrowDown, ArrowRight, CircleCheck, LockKeyhole, Search, ShieldCheck, X } from 'lucide-react'
 import { Brand } from './Art'
+import { Cover, useCovers, type CoverReader } from './Cover'
 import { Clock, SelectionBar, Tick } from './Shared'
 import { usePicker } from './usePicker'
 import './approval.css'
 
 const labels={move:'移动',copy:'复制',add:'加入',remove:'移除',cleanup:'清理失效'}
 type Folder={name:string;visibility:string;id:string}
-type Row={bvid:string;title:string;uploader:string;action:keyof typeof labels;
+type Row={bvid:string;title:string;uploader:string;time?:string;action:keyof typeof labels;
   source:Folder|null;target:Folder|null;reason:string;invalid:number|null}
 type State={status:string;code?:string;error?:string;canReject?:boolean;id?:string;deadline?:number;rows?:Row[];
-  enabled?:boolean;results?:string[]}
-interface Bridge { proposal():Promise<State>; decline():Promise<State>; execute?(ids:number[]):Promise<State> }
+  enabled?:boolean;interactive?:boolean;results?:string[]}
+interface Bridge extends CoverReader { proposal():Promise<State>; decline():Promise<State>; execute?(ids:number[]):Promise<State> }
 const results:Record<string,string>={
   empty:'当前没有待核对的提案',blocked:'暂时无法核对', applied:'已执行并回读确认',rejected:'已拒绝这份提案',
   stale:'提案已失效，未执行',uncertain:'部分结果不确定，请先核对收藏',partial:'仅部分执行，请先核对收藏',
@@ -19,8 +20,19 @@ const results:Record<string,string>={
 }
 const outcomes:Record<string,string>={not_sent:'未发送', skipped:'已跳过',applied:'已核实',uncertain:'待核实',copied:'仅完成复制'}
 
-function name(folder:Folder | null){
-  return folder && <span className="place"><bdi>{folder.name}</bdi> · {folder.visibility} · {folder.id}</span>
+function place(folder:Folder){
+  return <div className="place"><bdi>{folder.name}</bdi><small>{folder.visibility} · {folder.id}</small></div>
+}
+
+function routes(rows:Row[]) {
+  const map=new Map<string,{row:Row;count:number}>()
+  for(const row of rows){
+    const key=[row.action,row.source?.id,row.target?.id].join(':')
+    const item=map.get(key)
+    if(item) item.count++
+    else map.set(key,{row,count:1})
+  }
+  return [...map.values()]
 }
 
 export function Approval(){
@@ -39,7 +51,11 @@ export function Approval(){
     .toLowerCase().includes(query.trim().toLowerCase()))
   const ids=visible.map(v=>v.id)
   const editing=pending && !busy && !expired
-  const enabled=!!state?.enabled && !!api.execute
+  const enabled=!!(state?.interactive || state?.enabled) && !!api.execute
+  const groups=routes(rows)
+  const image=useCovers(api,visible.map(v=>v.row.bvid))
+  const applied=state?.results?.filter(r=>r==='applied').length??0
+  const skipped=state?.results?.filter(r=>r==='skipped').length??0
   const picker=usePicker(editing?ids:[],picked,pick)
   const selected=ids.filter(id=>picked.has(id)).length
   const removalCount=rows.filter((row,i)=>picked.has(String(i)) && ['remove','cleanup'].includes(row.action)).length
@@ -73,15 +89,20 @@ export function Approval(){
   return <main className="approval">
     <aside className="rail flex flex-col">
       <Brand/>
-      <div className="security">{enabled?<ShieldAlert/>:<LockKeyhole/>}
-        <strong>{enabled?'允许真实写入':'写入已关闭'}</strong>
-        {enabled?'仅执行你勾选并在系统窗口确认的项目。':'当前仅核对提案，无法修改 B 站收藏。'}
+      <div className="routes min-h-0 overflow-auto">
+        {groups.map(({row,count},i)=><section key={i}>
+          <h2 className={row.target?'':'danger'}>{labels[row.action]}<span>{count} 条</span></h2>
+          {row.source && place(row.source)}
+          {row.source && row.target && <ArrowDown size={16}/>}
+          {row.target && place(row.target)}
+        </section>)}
       </div>
       <div className="mt-auto"/>
-      <div className="offline"><ShieldCheck size={17}/>本机核对</div>
+      <div className="offline">{pending&&!enabled?<><LockKeyhole size={17}/>只读核对</>:
+        <><ShieldCheck size={17}/>{pending?'由你确认执行':'本机审批台'}</>}</div>
     </aside>
     <section className="workspace">
-      <header><h1>{rows[0]?.action==='cleanup'?'清理失效收藏':'真实收藏核对'}<small>{rows.length||''}</small></h1>
+      <header><h1>{!pending&&rows.length?'整理结果':rows[0]?.action==='cleanup'?'清理失效收藏':'核对收藏'}<small>{rows.length||''}</small></h1>
         {pending && <div className="search"><Search size={16}/>
           <input id="search" ref={input} value={query} onChange={e=>filter(e.target.value)} placeholder="标题、BV 号、收藏夹"/>
           {query && <button id="clear-search" aria-label="清空搜索" onClick={()=>filter('')}><X size={16}/></button>}</div>}
@@ -89,31 +110,37 @@ export function Approval(){
       {pending?<SelectionBar ids={ids} picked={picked} update={pick} disabled={!editing}>
         {removalCount>0 && <span className="danger">将移除 {removalCount} 条</span>}
       </SelectionBar>:<div className="intro" id="outcome" data-status={state?.status}>
-        {state ? results[state.status] : '正在复核视频和收藏夹…'}　{state?.code || state?.error}
+        {state?.status==='applied'
+          ? <><CircleCheck size={18}/>已核实 {applied} 条{skipped?'，跳过 '+skipped+' 条':''}</>
+          : state ? results[state.status] : '正在读取视频和收藏夹…'}　{state?.code || state?.error}
       </div>}
       <div className="rows" tabIndex={-1} ref={picker.list} {...(editing?picker.events:{})}>
         {pending && !visible.length && <div className="empty">没有匹配的视频</div>}
         {visible.map(({row,i,id})=>{
           const danger=['cleanup','remove'].includes(row.action)
+          const outcome=state?.results?.[i]??''
           return <div key={id} className={'intent '+(picked.has(id)&&pending?'picked':'')} data-video={pending?id:undefined}>
             {pending?<Tick id={'accept-'+id} label={'选择 '+row.bvid} on={picked.has(id)} disabled={busy||expired}
               click={e=>{if(!e.detail)picker.toggle(id,e.shiftKey)}}/>
-              :<b>{outcomes[state?.results?.[i]??'']}</b>}
-            {row.action==='cleanup' ? <div className="cleanup-row min-w-0">
-              <div>
-                <strong>{row.bvid}</strong>　<bdi>{row.uploader || 'UP 主未知'}</bdi>
-                <div className="muted">来自 {name(row.source)}</div>
+              :<span className={'outcome '+outcome}>{outcomes[outcome]}</span>}
+            <Cover src={image(row.bvid)} time={row.time}/>
+            <div className="intent-text">
+              <strong><bdi>{row.action==='cleanup'?row.bvid:row.title}</bdi></strong>
+              <div className="meta">
+                <bdi>{row.uploader || 'UP 主未知'}</bdi>
+                {row.action==='cleanup' ? <span className="invalid-mark">平台失效标记 {row.invalid}</span> : <span>{row.bvid}</span>}
               </div>
-              <div className="invalid-mark">平台失效标记 {row.invalid}</div>
-              <span className="muted">提议理由：<bdi>{row.reason}</bdi></span>
-            </div> : <div className="min-w-0">
-              <strong>{row.title}</strong>
-              <div className="muted"><bdi>{row.uploader}</bdi>　{row.bvid}</div>
-              <div className="route"><b className={danger?'danger':''}>{labels[row.action]}</b>
-                {name(row.source)}{row.source && row.target && <ArrowRight size={15}/>}{name(row.target)}</div>
-              <div className="muted">提议理由：<bdi>{row.reason}</bdi></div>
-            </div>}
+              <div className="why"><bdi>{row.reason}</bdi></div>
+            </div>
             {pending && <div className="marquee-origin filler"/>}
+            {groups.length>1 && <div className="route">
+              <b className={danger?'danger':''}>{labels[row.action]}</b>
+              <div>
+                {row.source && <bdi title={row.source.visibility+' · '+row.source.id}>{row.source.name}</bdi>}
+                {row.source && row.target && <ArrowRight size={14}/>}
+                {row.target && <bdi title={row.target.visibility+' · '+row.target.id}>{row.target.name}</bdi>}
+              </div>
+            </div>}
           </div>
         })}
         {picker.rect && <div className="marquee" style={picker.rect}/>}
@@ -124,8 +151,8 @@ export function Approval(){
           state?.id?'提案 '+state.id.slice(0,8).toUpperCase():''}</span>
         <div className="flex-1"/>
         {(pending||state?.canReject)&&<button className="quiet" disabled={busy} onClick={()=>run(api.decline)}>拒绝提案</button>}
-        {pending&&<button id="execute" className="primary destructive" disabled={!actionable || !picked.size || selected!==picked.size}
-          onClick={()=>run(()=>api.execute!([...picked].map(Number)))}>{enabled?'确认 '+picked.size+' 项…':'写入已关闭'}</button>}
+        {pending&&<button id="execute" className={'primary'+(removalCount?' destructive':'')} disabled={!actionable || !picked.size || selected!==picked.size}
+          onClick={()=>run(()=>api.execute!([...picked].map(Number)))}>{busy?'处理中…':enabled?'确认执行 '+picked.size+' 项…':'只读核对'}</button>}
       </footer>
     </section>
   </main>

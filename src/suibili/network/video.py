@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from suibili import diagnostics
 from suibili.contracts import SuiError
+from suibili.library import cover_key
 
 _BVID = r"BV[A-Za-z0-9]{10}"
 _ID = re.compile(rf"{_BVID}|av[1-9][0-9]{{0,18}}")
@@ -67,7 +68,13 @@ class _Video(BaseModel):
 
 
 def metadata(
-    content: bytes, video_id: str, page: int, *, session_sent: bool, include_ids: bool = False
+    content: bytes,
+    video_id: str,
+    page: int,
+    *,
+    session_sent: bool,
+    include_ids: bool = False,
+    include_cover: bool = False,
 ) -> dict:
     """A missing or inconsistent part must not silently resolve to another lesson."""
     try:
@@ -102,4 +109,7 @@ def metadata(
     }
     if include_ids:
         result.update(aid=video.aid, mid=video.owner.mid or 0)
+    if include_cover:
+        result["cover_key"] = cover_key(payload["data"].get("pic"))
+        result["total_duration"] = sum(part.duration for part in video.pages)
     return result
