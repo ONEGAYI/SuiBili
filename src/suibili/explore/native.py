@@ -159,10 +159,21 @@ def _uploader(row: dict) -> dict:
 
 
 async def uploaders(
-    api: ReadingApi, *, query: str, limit: int = 10, cursor: str | None = None
+    api: ReadingApi,
+    *,
+    query: str,
+    limit: int = 10,
+    cursor: str | None = None,
+    cache: dict | None = None,
 ) -> dict:
     """Return candidates in upstream order; no automatic resolution of homonyms."""
     require(isinstance(query, str) and bool(query.strip()))
     return await collect(
-        api, "bili_user", query=query.strip(), limit=limit, cursor=cursor, project=_uploader
+        api,
+        "bili_user",
+        query=query.strip(),
+        limit=limit,
+        cursor=cursor,
+        project=_uploader,
+        cache=cache,
     )

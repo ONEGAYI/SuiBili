@@ -169,6 +169,7 @@ def make_server() -> FastMCP:
                     sort=sort,
                     include=include,
                     searches=searches,
+                    recent=recent,
                 )
                 return links.remember(result)
 
@@ -178,7 +179,9 @@ def make_server() -> FastMCP:
     ) -> app.Result:
         """按昵称公开搜索 UP 主。核对候选身份，取 uploader_id 传给 bili_search 的 uploader_ids；同名时不要默认选第一位。"""
         with diagnostics.mcp_call():
-            return await app.search_uploaders(query=query, limit=limit, cursor=cursor)
+            return await app.search_uploaders(
+                query=query, limit=limit, cursor=cursor, cache=searches.uploaders
+            )
 
     @server.tool(annotations=remote)
     async def bili_covers(bvids: list[str]) -> CallToolResult:
@@ -209,7 +212,9 @@ def make_server() -> FastMCP:
     ) -> app.Result:
         """读取视频热评或最新评论，置顶单列。"""
         with diagnostics.mcp_call():
-            return await app.comments(url, sort=sort, limit=limit, cursor=cursor, account=account)
+            return await app.comments(
+                url, sort=sort, limit=limit, cursor=cursor, account=account, timelines=timelines
+            )
 
     @server.tool(annotations=remote)
     async def bili_danmaku(
@@ -321,6 +326,12 @@ def make_server() -> FastMCP:
     if {"favorites", "favorite_proposals"}.issubset(mcp_access.effective()):
         from .favorites import Change, FolderChange, open_proposal, proposal_status, propose
 
+        async def observe(result):
+            async with searches.lock:
+                if searches.observe_receipt(result):
+                    recent.directory = None
+            return result
+
         @server.tool(
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=False, openWorldHint=True
@@ -341,19 +352,13 @@ def make_server() -> FastMCP:
         async def bili_fav_open(plan_id: str) -> app.Result:
             """用户要求继续核对时，按 plan_id 重开本机待审清单，恢复仍匹配的勾选。可保留多份草稿，无需用户输命令。仅打开窗口，不批准。"""
             with diagnostics.mcp_call():
-                result = await open_proposal(plan_id)
-                async with searches.lock:
-                    searches.observe_receipt(result)
-                return result
+                return await observe(await open_proposal(plan_id))
 
         @server.tool(annotations=offline)
         async def bili_fav_status(plan_id: str) -> app.Result:
             """按提案原顺序回查逐项 results。stale 表示建议已过时、没有执行。未知或部分完成时不要自动重试。"""
             with diagnostics.mcp_call():
-                result = await proposal_status(plan_id)
-                async with searches.lock:
-                    searches.observe_receipt(result)
-                return result
+                return await observe(await proposal_status(plan_id))
 
     return server
 

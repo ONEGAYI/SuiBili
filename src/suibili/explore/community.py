@@ -69,18 +69,7 @@ async def _load(api: ReadingApi, aid: int, sort: str, page: Page) -> tuple[dict,
     return data, more, None
 
 
-async def comments(
-    api: ReadingApi,
-    url: str,
-    *,
-    sort: str = "hot",
-    limit: int = 10,
-    cursor: str | None = None,
-) -> dict:
-    require(sort in ("hot", "latest") and type(limit) is int and 1 <= limit <= 30)
-    detail = await api.detail(url)
-    page = Page.parse(cursor, "comments", detail["aid"], detail["cid"], sort)
-    data, more, offset = await _load(api, detail["aid"], sort, page)
+def _project_replies(data: dict) -> tuple[list[dict], list[dict]]:
     pinned = list(rows(data, "top_replies")) if "top_replies" in data else []
     for key, nested in (("upper", "top"), ("top", "upper")):
         group = data.get(key)
@@ -88,16 +77,49 @@ async def comments(
             pinned.append(group[nested])
     seen: set[int] = set()
     top = _comments(pinned, seen)
-    entries = _comments(rows(data, "replies"), seen)
-    # Continue v2/reply using pn even when only part of a legacy page was emitted.
-    if offset is None:
-        page = Page(page.scope, page.number, page.skip, None)
-    return {
-        **_video(detail),
-        "sort": sort,
-        "pinned": top[:3] if cursor is None else [],
-        **page.slice(entries, limit, more=more, offset=offset),
-    }
+    return top[:3], _comments(rows(data, "replies"), seen)
+
+
+async def comments(
+    api: ReadingApi,
+    url: str,
+    *,
+    sort: str = "hot",
+    limit: int = 10,
+    cursor: str | None = None,
+    cache: dict | None = None,
+) -> dict:
+    require(sort in ("hot", "latest") and type(limit) is int and 1 <= limit <= 30)
+    try:
+        with Continuation(cache, api, url, cursor, "comments", sort) as chain:
+            if chain.snapshot is None:
+                detail = await api.detail(url)
+                chain.bind(detail)
+                header, memo = _video(detail), {"aid": detail["aid"]}
+            else:
+                # One projected reply page per video/part/sort, not a growing timeline.
+                header, (memo,) = chain.snapshot
+            legacy = ("comments", memo["aid"], header["cid"], sort)
+            page = Page.parse(cursor, *legacy, header["bvid"], header["page"], legacy=legacy)
+            top = []
+            if memo.get("position") != (page.number, page.offset):
+                data, more, offset = await _load(api, memo["aid"], sort, page)
+                top, entries = _project_replies(data)
+                # Even a split fallback page must continue via v2/reply, not WBI.
+                if offset is None:
+                    page = Page(page.scope, page.number, page.skip, None)
+                memo.update(
+                    position=(page.number, page.offset), entries=entries, more=more, offset=offset
+                )
+            result = page.slice(memo["entries"], limit, more=memo["more"], offset=memo["offset"])
+            result.update(sort=sort, pinned=top if cursor is None else [])
+            return chain.page(header, [memo], result)
+    except SuiError as exc:
+        # This dictionary belongs to a single reader. Do not replay a prior
+        # page (or the same comments under another sort) after losing access.
+        if cache is not None and exc.code in {"ACCESS_DENIED", "SESSION_EXPIRED"}:
+            cache.clear()
+        raise
 
 
 class _PlainTree(ET.TreeBuilder):

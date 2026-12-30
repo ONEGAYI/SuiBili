@@ -1,6 +1,7 @@
 """Session-local search state. A login or grant change invalidates all private projections."""
 
 import asyncio
+from collections import deque
 from contextlib import contextmanager
 
 from suibili.contracts import SuiError
@@ -15,6 +16,8 @@ class SearchSession:
     def __init__(self):
         self.lock = asyncio.Lock()
         self.public = SearchFlow()
+        self.discovery = {}
+        self.uploaders = {}
         self.private = SearchFlow()
         self.invalidate()
 
@@ -26,6 +29,7 @@ class SearchSession:
         self._revision = self.library.revision
         self._marker = None
         self._grants = frozenset()
+        self._completed = deque(maxlen=24)  # Same retention as the local inbox.
 
     def bind(self, ticket: str | None, grants: frozenset[str]) -> LibraryCache:
         # Check identity without retaining the ticket, its derived key, or an API client.
@@ -47,13 +51,20 @@ class SearchSession:
         return self.library
 
     @contextmanager
-    def reading(self, scope: str):
+    def reading(self, scope: str, recent=None):
         """Process identity and directory changes even when projecting a later row fails."""
         try:
             yield self.library
         except SuiError as exc:
             if exc.code == "SESSION_EXPIRED":
                 self.invalidate()
+                if recent is not None:
+                    recent.clear()
+            elif exc.code == "ACCESS_DENIED":
+                self.library.discard(scope)
+                self.private.invalidate(scope)
+                if scope == "favorites" and recent is not None:
+                    recent.clear()
             raise
         finally:
             if scope == "favorites":
@@ -65,7 +76,15 @@ class SearchSession:
             self.private.invalidate("favorites")
             self._revision = self.library.revision
 
-    def observe_receipt(self, result: dict):
-        if any(r in {"applied", "copied", "uncertain"} for r in result.get("results", ())):
-            self.library.invalidate_favorites()
-            self.check_directory()
+    def observe_receipt(self, result: dict) -> bool:
+        """Discard pre-write data, but not fresh reads between polls of a final receipt."""
+        if not any(r in {"applied", "copied", "uncertain"} for r in result.get("results", ())):
+            return False
+        key = result.get("id")
+        if key and result.get("status") not in (None, "pending", "running"):
+            if key in self._completed:
+                return False
+            self._completed.append(key)
+        self.library.invalidate_favorites()
+        self.check_directory()
+        return True

@@ -33,6 +33,15 @@ def offline(_):
     pytest.fail("unexpected request")
 
 
+async def test_favorite_ids_requires_explicit_data_even_for_empty_folder():
+    replies = iter([{"code": 0, "data": None}, {"code": 0}])
+    api = api_for(lambda req: httpx.Response(200, json=next(replies)))
+    assert await api.get("favorite_ids", media_id=10, platform="web") == {"medias": None}
+    with pytest.raises(SuiError) as exc:
+        await api.get("favorite_ids", media_id=10, platform="web")
+    assert exc.value.code == "BAD_RESPONSE"
+
+
 async def test_internal_detail_keeps_part_identifiers_but_video_does_not():
     calls = []
 

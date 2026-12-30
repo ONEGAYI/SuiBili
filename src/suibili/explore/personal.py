@@ -94,6 +94,13 @@ class _Folder:
     count: int | None
 
 
+@dataclass
+class _CachedPage:
+    batch: Batch
+    listing: library.CollectionListing | None = None
+    revision: int = 0
+
+
 def _membership_changed(old: Batch, new: Batch) -> bool:
     # List and search may read different window sizes at the same raw offset.
     # Compare their common prefix, not live stats or other presentation data.
@@ -110,7 +117,7 @@ class LibraryCache:
     """Owned by one authenticated account in one MCP session."""
 
     def __init__(self):
-        self._pages: OrderedDict[tuple, tuple[float, Batch]] = OrderedDict()
+        self._pages: OrderedDict[tuple, _CachedPage] = OrderedDict()
         self._public: dict[int, _Folder] | None = None
         self._directory_time = 0.0
         self.revision = 0
@@ -125,6 +132,14 @@ class LibraryCache:
         self._prune_favorites(())
         self._public = None
         self.revision += 1
+
+    def discard(self, scope: str) -> None:
+        if scope == "favorites":
+            self.invalidate_favorites()
+        else:
+            for key in list(self._pages):
+                if key[0] == scope:
+                    del self._pages[key]
 
     def remember_directory(self, mid: int, rows: list[dict]) -> None:
         # Missing flags, a different owner or duplicate IDs cannot prove visibility.
@@ -157,7 +172,14 @@ class LibraryCache:
         return self._public
 
     def remember_folder(
-        self, target: int, start: int, rows: list[dict], following: int | None, info: object
+        self,
+        target: int,
+        start: int,
+        rows: list[dict],
+        following: int | None,
+        info: object,
+        *,
+        listing: library.CollectionListing | None = None,
     ) -> Batch | None:
         # A page may contradict a previously public directory (e.g. visibility changed).
         if info is not None and (
@@ -183,27 +205,47 @@ class LibraryCache:
             for scope, key in list(self._pages):
                 if scope == "favorites" and key[0] == target and key[1] > start:
                     del self._pages[scope, key]
+        if listing is not None:
+            stored = self._pages["favorites", (target, start)]
+            stored.listing = listing
+            stored.revision = self.revision
         return page
 
     def remember(self, scope: str, rows: list[dict], position=None, following=None) -> Batch:
         batch = Batch([_video(scope, row) for row in rows], following)
+        batch.fetched = monotonic()
         key = scope, position
-        self._pages[key] = monotonic(), batch
+        self._pages[key] = _CachedPage(batch)
         self._pages.move_to_end(key)
         if len(self._pages) > 256:
             self._pages.popitem(last=False)
         return batch
 
-    def find(self, scope: str, position=None) -> Batch | None:
+    def _get(self, scope: str, position) -> _CachedPage | None:
         key = scope, position
         entry = self._pages.get(key)
-        if entry is not None and monotonic() - entry[0] < 300:
+        if entry is not None and monotonic() - entry.batch.fetched < 300:
             self._pages.move_to_end(key)
-            return entry[1]
+            return entry
+        return None
+
+    def find(self, scope: str, position=None) -> Batch | None:
+        entry = self._get(scope, position)
+        return entry.batch if entry else None
+
+    def listing(
+        self, target: int, start: int, size: int, *, with_hints: bool
+    ) -> tuple[library.CollectionListing, float] | None:
+        entry = self._get("favorites", (target, start))
+        if entry is None or entry.revision != self.revision or entry.listing is None:
+            return None
+        listing = entry.listing
+        if listing.size == size and (listing.hints is not None) == with_hints:
+            return listing, entry.batch.fetched
         return None
 
 
-async def _favorites(api: ReadingApi, q: Query, position, cache: LibraryCache) -> Batch:
+async def _favorites(api: ReadingApi, q: Query, position, cache: LibraryCache, remember) -> Batch:
     public = await cache.folders(api, first=position is None)
     if any(fid not in public for fid in q.folder_ids):
         raise SuiError("ACCESS_DENIED")
@@ -221,6 +263,10 @@ async def _favorites(api: ReadingApi, q: Query, position, cache: LibraryCache) -
         page = cache.remember_folder(target, start, rows, following, info)
         if page is None:
             raise SuiError("ACCESS_DENIED")
+        # Only a verified, newly read upstream page can refresh display hints.
+        # Its raw offset, not the number of matching videos, determines the desk page.
+        if remember is not None and rows:
+            remember(target, rows, start)
 
     # The page cache belongs to one folder, not to one query's folder ordering.
     result = deepcopy(page)
@@ -237,7 +283,9 @@ async def _favorites(api: ReadingApi, q: Query, position, cache: LibraryCache) -
     return result
 
 
-async def fetch(api: ReadingApi, q: Query, scope: str, position, cache: LibraryCache) -> Batch:
+async def fetch(
+    api: ReadingApi, q: Query, scope: str, position, cache: LibraryCache, *, remember=None
+) -> Batch:
     if not api.authenticated:
         raise SuiError("LOGIN_REQUIRED")
     if scope == "history":
@@ -257,5 +305,5 @@ async def fetch(api: ReadingApi, q: Query, scope: str, position, cache: LibraryC
             page = cache.remember(scope, await library.watch_later(api))
         return deepcopy(page)
     if scope == "favorites":
-        return await _favorites(api, q, position, cache)
+        return await _favorites(api, q, position, cache, remember)
     raise SuiError("INVALID_REQUEST")

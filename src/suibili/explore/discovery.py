@@ -8,6 +8,7 @@ from suibili.contracts import ReadingApi, SuiError
 from suibili.cover_links import cover_url
 
 from .pages import PAGE_SIZE, Page, natural, require, rows, text
+from .resume import resume
 
 
 def _duration(value: object) -> int | None:
@@ -117,29 +118,41 @@ async def collect(
     cursor: str | None,
     project: Callable[[dict], dict],
     uid: int | None = None,
+    cache: dict | None = None,
 ) -> dict:
-    """Stateless, query-bound cursors for legacy discovery and user search."""
+    """Legacy discovery and user search; keep pagination independent of the cache."""
     require(type(limit) is int and limit > 0)
     # Legacy consumers expect a single page for small limits, even on an all-course page.
     fill = source == "bili_user" or limit > PAGE_SIZE
     page = Page.parse(cursor, source, query, uid)
     previous = None
     items = []
-    while True:
-        try:
-            entries, more, _ = await read_page(api, source, page.number, query=query, uid=uid)
-        except SuiError as exc:
-            if not items or exc.code != "RATE_LIMITED":
-                raise
-            return {"items": items, "partial_error": exc.code, "next_cursor": cursor}
-        if source == "popular" and more:
-            previous = popular_progress(entries, previous)
-        result = page.slice(entries, limit - len(items), more=more)
-        items.extend(project(entry) for entry in result["items"])
-        cursor = result["next_cursor"]
-        if not fill or len(items) == limit or cursor is None:
-            return {"items": items, "next_cursor": cursor}
-        page = Page.parse(cursor, source, query, uid)
+    with resume(cache, page, cursor) as cards:
+        while True:
+            if cards is not None and cards.number == page.number:
+                entries, more, render = cards.entries, cards.more, cards.copy
+            else:
+                try:
+                    entries, more, _ = await read_page(
+                        api, source, page.number, query=query, uid=uid
+                    )
+                except SuiError as exc:
+                    if not items or exc.code != "RATE_LIMITED":
+                        raise
+                    return {"items": items, "partial_error": exc.code, "next_cursor": cursor}
+                render = project
+            if source == "popular" and more:
+                previous = popular_progress(entries, previous)
+            remaining = limit - len(items)
+            result = page.slice(entries, remaining, more=more)
+            items.extend(render(entry) for entry in result["items"])
+            split = page.skip + remaining < len(entries)
+            if split and cards is not None and cards.number != page.number:
+                cards.remember(page, entries, more, project)
+            cursor = result["next_cursor"]
+            if not fill or len(items) == limit or cursor is None:
+                return {"items": items, "next_cursor": cursor}
+            page = Page.parse(cursor, source, query, uid)
 
 
 async def discover(
@@ -150,6 +163,7 @@ async def discover(
     uid: int | None = None,
     limit: int = 10,
     cursor: str | None = None,
+    cache: dict | None = None,
 ) -> dict:
     if source == "search":
         require(isinstance(query, str) and 0 < len(query.strip()) <= 128 and uid is None)
@@ -166,5 +180,6 @@ async def discover(
         limit=limit,
         cursor=cursor,
         project=lambda row: _video(row, source),
+        cache=cache,
     )
     return {"source": source, **result}

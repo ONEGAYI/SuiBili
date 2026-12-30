@@ -24,7 +24,7 @@ class Fake:
     def __init__(self):
         self.ids = {11}
         self.posts = []
-        self.attr = 9
+        self.attr = 0
         self.mid = 20
         self.name = "目标"
         self.uncertain = False
@@ -36,9 +36,16 @@ class Fake:
     async def get(self, what, **kw):
         if what == "profile":
             return dict(isLogin=True, mid=self.mid)
-        if what == "favorites":
+        if what == "favorite_ids":
             return dict(
-                medias=[dict(type=2, id=100, bvid=BV, attr=self.attr, title="已失效视频")]
+                medias=[dict(type=2, id=aid) for aid in (100, 200)]
+                if kw["media_id"] in self.ids
+                else []
+            )
+        if what == "favorites":
+            title = "已失效视频" if self.attr == 9 else "实际标题"
+            return dict(
+                medias=[dict(type=2, id=100, bvid=BV, attr=self.attr, title=title)]
                 if 11 in self.ids
                 else [],
                 has_more=False,
@@ -53,6 +60,7 @@ class Fake:
                     mid=self.source_owner if i == 11 else 20,
                     attr=9 if i == 11 else 8,
                     title="原夹" if i == 11 else self.name,
+                    media_count=2 if i in self.ids else 0,
                     fav_state=int(i in self.ids),
                 )
                 for i in [11, 22]
@@ -114,6 +122,8 @@ def box(tmp_path, monkeypatch):
 
 
 def setup_review(box, fake, items=None, enabled=True, confirm=lambda *_: True):
+    if any(c.action == "cleanup" for c in items or ()):
+        fake.attr = 9
     p = box.submit(items or [request()])
     return p["id"], Reviewer(box, fake, fake.lease, enabled=enabled, confirm=confirm)
 
@@ -556,7 +566,7 @@ async def test_preflight_merges_invalid_scan_and_survives_slow_reads(box, monkey
         pages.append(kw["pn"])
         return {
             "medias": [
-                dict(type=2, id=100 + i, bvid=b, attr=9, title="已失效视频")
+                dict(type=2, id=100 * (i + 1), bvid=b, attr=9, title="已失效视频")
                 for i, b in enumerate([BV, "BVabcdefghij"])
             ]
             if kw["pn"] == 3
