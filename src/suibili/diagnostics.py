@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import sys
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -51,6 +51,10 @@ _STAGES = {
     "favorites",
     "favorite_membership",
     "favorite_ids",
+    "folder_info",
+    "review_open",
+    "review_execute",
+    "review_covers",
     "propose",
     "open_proposal",
     "proposal_status",
@@ -121,6 +125,7 @@ def recent(
     limit: int = 30,
     level: str | None = None,
     request_id: str | None = None,
+    plan: str | None = None,
 ) -> list[dict]:
     folder = home / "logs"
     if not folder.exists():
@@ -142,10 +147,64 @@ def recent(
                         continue
                     if request_id and row.get("request_id") != request_id:
                         continue
+                    if plan and row.get("plan") != plan.upper():
+                        continue
                     rows.append(row)
     except OSError:
         raise SuiError("LOG_UNAVAILABLE") from None
     return list(rows)
+
+
+@dataclass
+class _Call:
+    stage: str
+    endpoint: str
+    phase: str
+    method: str
+    http_status: int | None = None
+    api_code: int | None = None
+    retry_after_sec: int | None = None
+
+
+@dataclass
+class _Review:
+    plan: str
+    requests: Counter = field(default_factory=Counter)
+    writes_started: int = 0
+    last: _Call | None = None
+    failures: dict[str, _Call] = field(default_factory=dict)
+    outcome: str | None = None
+    code: str = "OK"
+    window: str | None = None
+
+    def receipt(self, result: dict, *, lookup: bool = False) -> None:
+        if result.get("window") in ("requested", "unavailable"):
+            self.window = result["window"]
+            if self.window == "unavailable":
+                self.code = "REVIEW_WINDOW_UNAVAILABLE"
+        status = result.get("status")
+        if status in (
+            "empty",
+            "pending",
+            "running",
+            "applied",
+            "rejected",
+            "expired",
+            "stale",
+            "partial",
+            "uncertain",
+            "failed",
+        ):
+            self.outcome = status
+        # Opening the window or reading its previous receipt is not a new write.
+        if lookup:
+            return
+        if result.get("error"):
+            self.code = (
+                "EXPIRED" if result["error"] == "EXPIRED" else SuiError(result["error"]).code
+            )
+        elif status in ("partial", "uncertain", "failed", "stale"):
+            self.code = "REVIEW_INCOMPLETE"
 
 
 @dataclass
@@ -161,6 +220,7 @@ class _Trace:
     media_redirects: int = 0
     media_backups: int = 0
     media_redirect_target: str | None = None
+    review: _Review | None = None
 
     def record(self, event: str, code: str, reason: str | None = None) -> None:
         row = {
@@ -178,6 +238,29 @@ class _Trace:
             "http_status": self.http_status,
             "api_code": self.api_code,
         }
+        if review := self.review:
+            row.update(plan=review.plan, outcome=review.outcome)
+            if self.operation.startswith("review_"):
+                row.update(
+                    source="desktop",
+                    requests=dict(review.requests),
+                    writes_started=review.writes_started,
+                )
+            if review.window:
+                row["window"] = review.window
+            call = review.last if code == "OK" else review.failures.get(code)
+            if call:
+                row.update(
+                    stage=call.stage,
+                    endpoint=call.endpoint,
+                    phase=call.phase,
+                    method=call.method,
+                    http_status=call.http_status,
+                    api_code=call.api_code,
+                    retry_after_sec=call.retry_after_sec,
+                )
+            elif code not in {"OK", "START"} and self.operation.startswith("review_"):
+                row.update(stage=self.operation, http_status=None, api_code=None)
         if self.media_redirects:
             row.update(
                 media_redirects=self.media_redirects,
@@ -201,6 +284,7 @@ class _Trace:
 
 
 _current: ContextVar[_Trace | None] = ContextVar("suibili_trace", default=None)
+_call: ContextVar[_Call | None] = ContextVar("suibili_call", default=None)
 
 
 @contextmanager
@@ -217,9 +301,9 @@ def is_mcp() -> bool:
 
 
 @contextmanager
-def operation(home: Path, name: str) -> Iterator[None]:
+def operation(home: Path, name: str, *, review: _Review | None = None) -> Iterator[None]:
     name = name if name in _STAGES else "other"
-    trace = _Trace(home / "logs", name, name)
+    trace = _Trace(home / "logs", name, name, review=review)
     token = _current.set(trace)
     try:
         trace.record("start", "START")
@@ -235,9 +319,84 @@ def operation(home: Path, name: str) -> Iterator[None]:
             trace.record("finish", "INTERNAL_ERROR")
             raise
         else:
-            trace.record("finish", "OK")
+            trace.record("finish", trace.review.code if trace.review else "OK")
     finally:
         _current.reset(token)
+
+
+def _plan(plan_id: str) -> str:
+    # Only the display prefix, never the full handoff identifier.
+    return plan_id[:8].upper() if re.fullmatch("[a-fA-F0-9]{32}", plan_id) else ""
+
+
+def proposal_result(result: dict) -> None:
+    if trace := _current.get():
+        trace.review = _Review(_plan(result["id"]))
+        trace.review.receipt(result, lookup=True)
+
+
+@contextmanager
+def approval(home: Path, name: str, plan_id: str) -> Iterator[_Review]:
+    review = _Review(_plan(plan_id))
+    with operation(home, name, review=review):
+        yield review
+
+
+# Only literal endpoint names. No query, CDN object key, BV, folder ID or headers.
+_READS = {
+    "profile": "/x/web-interface/nav",
+    "folders": "/x/v3/fav/folder/created/list-all",
+    "favorite_membership": "/x/v3/fav/folder/created/list-all",
+    "favorite_ids": "/x/v3/fav/resource/ids",
+    "favorites": "/x/v3/fav/resource/list",
+    "folder_info": "/x/v3/fav/folder/info",
+    "video_view": "/x/web-interface/view",
+    "covers": "cover_cdn",
+}
+_WRITES = {
+    "favorite_move": "/x/v3/fav/resource/move",
+    "favorite_copy": "/x/v3/fav/resource/copy",
+    "favorite_deal": "/x/v3/fav/resource/deal",
+    "favorite_batch_del": "/x/v3/fav/resource/batch-del",
+    "favorite_edit": "/x/v3/fav/folder/edit",
+    "favorite_del": "/x/v3/fav/folder/del",
+}
+
+
+@contextmanager
+def endpoint(name: str) -> Iterator[None]:
+    """Keep response and envelope together even when sibling requests finish later."""
+    trace = _current.get()
+    review = trace.review if trace else None
+    if not review or (name not in _READS and name not in _WRITES):
+        yield
+        return
+    write = name in _WRITES
+    if write:
+        phase = "write"
+    elif review.writes_started:
+        phase = "readback"
+    elif trace.operation == "review_execute":
+        phase = "recheck"
+    else:
+        phase = "review"
+    call = _Call(name, (_WRITES if write else _READS)[name], phase, "POST" if write else "GET")
+    token = _call.set(call)
+    try:
+        yield
+    except SuiError as exc:
+        review.failures.setdefault(exc.code, call)
+        raise
+    finally:
+        review.last = call
+        _call.reset(token)
+
+
+def sending() -> None:
+    if (call := _call.get()) and (trace := _current.get()) and trace.review:
+        trace.review.requests[call.stage] += 1
+        if call.method == "POST":
+            trace.review.writes_started += 1
 
 
 def stage(name: str) -> None:
@@ -253,11 +412,17 @@ def media_redirect(target: str, *, backup: bool = False) -> None:
         trace.media_backups += int(backup)
 
 
-def http_status(value: int) -> None:
-    if (trace := _current.get()) and type(value) is int and 100 <= value < 600:
+def http_status(value: int, retry_after: str | None = None) -> None:
+    if (trace := _call.get() or _current.get()) and type(value) is int and 100 <= value < 600:
         trace.http_status = value
+        if isinstance(trace, _Call) and retry_after and re.fullmatch("[0-9]{1,7}", retry_after):
+            trace.retry_after_sec = int(retry_after)
 
 
 def api_code(value: int) -> None:
-    if (trace := _current.get()) and type(value) is int and -1_000_000 < value < 1_000_000:
+    if (
+        (trace := _call.get() or _current.get())
+        and type(value) is int
+        and -1_000_000 < value < 1_000_000
+    ):
         trace.api_code = value

@@ -74,6 +74,7 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                     return {"status": "empty"}
                 result = asyncio.run(checker.open())
                 if result["status"] == "pending":
+                    images.plan_id = result["id"]
                     for row, item in zip(result["rows"], checker.checked, strict=True):
                         images.keys[row["bvid"]] = item.cover_key
                         row["time"] = duration(item.duration)

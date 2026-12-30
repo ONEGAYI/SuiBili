@@ -172,6 +172,94 @@ def library(tmp_path, monkeypatch):
     return lib
 
 
+@pytest.mark.parametrize(
+    "http,code", [(429, None), (412, None), (200, -352), (200, -412), (200, -509)]
+)
+async def test_review_rate_trace_keeps_failing_parallel_endpoint(library, http, code):
+    respond = library.respond
+
+    async def limited(req):
+        if req.url.path.endswith("/ids") and req.url.params["media_id"] == "11":
+            return httpx.Response(
+                http, json={"code": code, "message": "PRIVATE"}, headers={"retry-after": "90"}
+            )
+        if req.url.path.endswith("/list-all"):
+            await asyncio.sleep(0.01)  # A later successful sibling must not steal attribution.
+        return await respond(req)
+
+    library.respond = limited
+    view = await library.reviewer(14)
+    with pytest.raises(SuiError, match="RATE_LIMITED"):
+        await view.open()
+    plan = view.inbox.pending()["id"]
+    rows = diagnostics.recent(app.home(), level="error")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source"] == "desktop" and row["plan"] == plan[:8].upper()
+    assert row["operation"] == "review_open" and row["code"] == "RATE_LIMITED"
+    assert row["stage"] == "favorite_ids" and row["endpoint"] == "/x/v3/fav/resource/ids"
+    assert row["method"] == "GET" and row["writes_started"] == 0
+    assert row["requests"] == {"profile": 1, "folders": 1, "favorite_ids": 2}
+    assert (row["http_status"], row["api_code"]) == (http, code)
+    assert row["retry_after_sec"] == 90
+    assert len(diagnostics.recent(app.home(), plan=plan[:8])) == 2
+    for token in ("PRIVATE", plan, "BV000", "SESSDATA", "media_id=", "Video 100"):
+        assert token not in str(rows)
+
+
+@pytest.mark.parametrize("phase", ["write", "readback"])
+async def test_review_receipt_logs_write_and_readback_separately(library, phase):
+    respond = library.respond
+
+    async def limited(req):
+        if phase == "write" and req.method == "POST":
+            return httpx.Response(200, json={"code": -352})
+        if phase == "readback" and library.posts and req.url.path.endswith("/ids"):
+            return httpx.Response(429)
+        return await respond(req)
+
+    library.respond = limited
+    view = await library.reviewer(14)
+    await view.open()
+    result = await view.execute(list(range(14)))
+    assert result["status"] == "uncertain"
+    row = diagnostics.recent(app.home())[-1]
+    assert row["operation"] == "review_execute" and row["phase"] == phase
+    assert row["writes_started"] == 1 and row["code"] == "RATE_LIMITED"
+    assert row["outcome"] == "uncertain" and row["level"] == "error"
+    assert row["stage"] == ("favorite_move" if phase == "write" else "favorite_ids")
+    assert row["method"] == ("POST" if phase == "write" else "GET")
+
+
+async def test_trace_of_14_moves_four_folders_with_limited_page(library):
+    library.folders[23] = []
+    library.folders[12].extend(range(201, 216))  # Third source spans two pages.
+    library.folders[12].extend([120, 121, 122])
+    changes = [
+        Change(bvid=library.video(a)["bvid"], source=s, target=t, action="move", reason="测试")
+        for ids, s, t in [(range(100, 106), 11, 22), ([130], 22, 23), (range(115, 122), 12, 23)]
+        for a in ids
+    ]
+    Inbox(app.home(), SPACE).submit(changes)
+    respond = library.respond
+
+    async def limited(req):
+        if req.url.path.endswith("/resource/list") and req.url.params["media_id"] == "11":
+            return httpx.Response(412)
+        return await respond(req)
+
+    library.respond = limited
+    view = await favorites.local_reviewer(False, None)
+    with pytest.raises(SuiError, match="RATE_LIMITED"):
+        await view.open()
+    trace = diagnostics.recent(app.home(), level="error")[-1]
+    assert trace["endpoint"] == "/x/v3/fav/resource/list"
+    assert trace["http_status"] == 412 and trace["api_code"] is None
+    assert trace["requests"] == {"profile": 1, "folders": 1, "favorite_ids": 4, "favorites": 4}
+    assert not library.posts and not trace["writes_started"]
+    assert view.inbox.pending()["results"] == ["not_sent"] * 14
+
+
 async def test_twenty_moves(library):
     library.delay = 0.025
     view = await library.reviewer()

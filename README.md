@@ -188,7 +188,9 @@ uv run --frozen pytest -q
 uv run --frozen ruff check src tests scripts
 ```
 
-转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。遇到错误先用 `suibili logs --level error --limit 1` 找请求编号，再查 `suibili help troubleshooting`；日志按本地日历保留七天。
+转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。
+
+遇到错误先用 `suibili logs --level error --limit 1` 找请求编号。审批台报错可用窗口里的 8 位提案编号查询，例如 `suibili logs --plan A1B2C3D4`，核对失败接口、请求次数和是否已发起写入。日志保留七天，字段说明见 `suibili help troubleshooting`。
 
 </details>
 

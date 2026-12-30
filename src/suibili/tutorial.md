@@ -381,7 +381,18 @@ $err
 if ($err) { suibili logs --request-id $err[0].request_id }
 ```
 
-`stage` 表示出错步骤，`reason` 给细分原因，`http_status` 和 `api_code` 仅在收到对应响应时有值。日志默认查 30 条，最多 500 条。按本地日历保留当天和前六天的 `logs/suibili-YYYY-MM-DD.jsonl`，下次写入或查询时清理。CLI 与 MCP 共享脱敏日志，不记录原始响应、二维码、票据、标题或字幕正文。
+`stage` 表示出错步骤，`reason` 给细分原因，`http_status` 和 `api_code` 仅在收到对应响应时有值。日志默认查 30 条，最多 500 条。按本地日历保留当天和前六天的 `logs/suibili-YYYY-MM-DD.jsonl`，下次写入或查询时清理。CLI、MCP 与审批台共享脱敏日志，不记录原始响应、二维码、票据、视频或收藏夹名称、字幕正文。
+
+**审批台提示“暂时无法核对”时**，把以下示例换成窗口里的 8 位提案编号。查询只读本机日志，不会重新提交或执行提案。
+
+```powershell
+suibili logs --plan A1B2C3D4 --level error
+```
+
+- 先看 `propose` 或 `open_proposal` 的结束记录。`window=requested` 表示已请求打开，不等于核对成功；`unavailable` 时原单仍在，检查桌面依赖后重开原单。
+- 审批台的 `operation` 中，`review_open` 是打开核对单，`review_covers` 是加载封面，`review_execute` 是确认与执行。`phase` 区分核对（review）、执行前复核（recheck）、写入（write）和回读（readback）。
+- `requests` 按接口统计这次操作的请求次数，`method` 和 `endpoint` 只显示方法和固定路径或资源类别。例如 `GET /x/v3/fav/resource/list` 是读取夹内视频，`favorite_ids` 是读取索引，`favorite_membership` 是逐条核对归属。`RATE_LIMITED` 时先停止；`retry_after_sec` 只记录服务端明确给出的等待秒数，空值不代表可以立即重试。
+- `writes_started` 只统计本次操作已交给网络层的写请求。核对时为 0，表示这次还没发起写入；非零也不等于成功。回读失败时按原单查结果，切勿重发。完整提案编号不会写入日志。
 
 | 现象或代码 | 处理 |
 | --- | --- |

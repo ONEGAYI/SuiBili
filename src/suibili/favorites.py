@@ -66,6 +66,7 @@ class Inbox:
         if not re.fullmatch(r"account-[0-9a-f]{32}", space):
             raise SuiError("LOGIN_REQUIRED")
         self.space = space
+        self.home = home
         self.path = home / "favorite-proposals" / (space + ".dpapi")
         self.lock = FileLock(str(self.path.with_suffix(".lock")), timeout=2)
 
@@ -158,19 +159,25 @@ def handoff(plan):
 async def propose(changes: list[Change], *, open_review: bool = True) -> dict:
     validate_batch(changes)
     plan = (await _inbox()).submit(changes)
-    return handoff(plan) if open_review else plan
+    result = handoff(plan) if open_review else plan
+    diagnostics.proposal_result(result)
+    return result
 
 
 @app.public
 async def open_proposal(plan_id: str) -> dict:
-    return handoff((await _inbox()).status(plan_id))
+    result = handoff((await _inbox()).status(plan_id))
+    diagnostics.proposal_result(result)
+    return result
 
 
 @app.public
 async def proposal_status(plan_id: str) -> dict:
     app._grant("favorites")
     app._grant("favorite_proposals")
-    return Inbox(app.home(), await app.session().note_space()).status(plan_id)
+    result = Inbox(app.home(), await app.session().note_space()).status(plan_id)
+    diagnostics.proposal_result(result)
+    return result
 
 
 def require(condition):
@@ -430,6 +437,12 @@ class Reviewer:
         if not p or (self.request_id is not None and self.request_id != p["id"]):
             return {"status": "empty"}
         self.plan = p
+        with diagnostics.approval(self.inbox.home, "review_open", p["id"]) as trace:
+            result = await self._open(p)
+            trace.receipt(result)
+            return result
+
+    async def _open(self, p):
         self.checked = ()
         self._pages.clear()
         changes = [Change.model_validate(row) for row in p["changes"]]
@@ -453,6 +466,14 @@ class Reviewer:
     async def execute(self, selection):
         if diagnostics.is_mcp() or not self.confirm:
             raise SuiError("ACCESS_DENIED")
+        with diagnostics.approval(
+            self.inbox.home, "review_execute", (self.plan or {}).get("id", "")
+        ) as trace:
+            result = await self._execute(selection)
+            trace.receipt(result)
+            return result
+
+    async def _execute(self, selection):
         if not self.enabled and not (self.plan and self.request_id == self.plan["id"]):
             raise SuiError("ACCESS_DENIED")
         require(self.plan and self.checked and isinstance(selection, list) and selection)

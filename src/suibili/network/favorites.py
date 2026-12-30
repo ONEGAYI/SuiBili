@@ -10,15 +10,15 @@ from .api import _envelope
 async def _post(network: Network, cookies: dict[str, str], operation: str, fields: dict) -> None:
     if diagnostics.is_mcp() or not cookies.get("SESSDATA") or not cookies.get("bili_jct"):
         raise SuiError("ACCESS_DENIED")
-    response = await network._send(
-        "POST",
-        "https://api.bilibili.com/x/v3/fav/resource/" + operation,
-        data={**fields, "csrf": cookies["bili_jct"]},
-        headers=_cookie_header(("SESSDATA", "bili_jct"), cookies),
-    )
-    # Batch acknowledgements commonly carry data=0. Only the envelope is relevant;
-    # the reviewer reads the actual memberships to determine each video's outcome.
-    _envelope(response.content, sent_ticket=True)
+    with diagnostics.endpoint("favorite_" + operation.replace("-", "_")):
+        response = await network._send(
+            "POST",
+            "https://api.bilibili.com/x/v3/fav/resource/" + operation,
+            data={**fields, "csrf": cookies["bili_jct"]},
+            headers=_cookie_header(("SESSDATA", "bili_jct"), cookies),
+        )
+        # Batch acknowledgements may carry data=0; validate only the envelope.
+        _envelope(response.content, sent_ticket=True)
 
 
 async def deal(network: Network, cookies: dict[str, str], aid: int, folder: int, add: bool) -> None:
