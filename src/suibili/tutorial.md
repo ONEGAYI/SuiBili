@@ -470,7 +470,7 @@ suibili logs --plan A1B2C3D4 --level error
 - 先看 `propose` 或 `open_proposal` 的结束记录。`window=requested` 表示已请求打开，不等于核对成功；`unavailable` 时原单仍在，检查桌面依赖后重开原单。
 - 审批台的 `operation` 中，`review_open` 是打开核对单，`review_covers` 是加载封面，`review_execute` 是确认与执行。`phase` 区分核对（review）、执行前复核（recheck）、写入（write）和回读（readback）。
 - `requests` 按接口统计这次操作的请求次数，`method` 和 `endpoint` 只显示方法和固定路径或资源类别。例如 `GET /x/v3/fav/resource/list` 是读取夹内视频，`favorite_ids` 是读取索引，`favorite_membership` 是逐条核对归属。`RATE_LIMITED` 时先停止；`retry_after_sec` 只记录服务端明确给出的等待秒数，空值不代表可以立即重试。
-- 需要补查或发现差异时，看 `reconciliation` 的分阶段计数。例如 `index_refresh` 表示重读夹内索引，`exact_fallback` 表示改按视频核对，`rename_cover` 表示封面差异，`rename_lag` 表示改名后首次仍读到原名。它们是核对原因，不代表写入失败；去掉 `--level error` 也能看到最终成功的复核。
+- 需要补查或发现差异时，看 `reconciliation` 的分阶段计数。`index_refresh` 表示复核索引或目录计数，`exact_fallback` 表示改按视频核对，`rename_flags` 表示改名后公开性和普通夹标记以外的属性位变化，`rename_cover` 表示封面差异，`rename_lag` 表示改名后首次仍读到原名。它们是核对原因，不代表写入失败；去掉 `--level error` 也能看到最终成功的复核。
 - `writes_started` 只统计本次操作已交给网络层的写请求。核对时为 0，表示这次还没发起写入；非零也不等于成功。回读失败时按原单查结果，切勿重发。完整提案编号不会写入日志。
 
 | 现象或代码 | 处理 |

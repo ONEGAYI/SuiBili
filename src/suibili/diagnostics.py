@@ -381,7 +381,7 @@ _CHECKS = frozenset(
     """
     index_incomplete index_conflict index_missing index_refresh exact_fallback
     rename_owner rename_title rename_attr rename_intro rename_cover rename_count
-    rename_type rename_lag rename_missing
+    rename_type rename_lag rename_missing rename_flags
     """.split()
 )
 

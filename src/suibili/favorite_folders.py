@@ -391,7 +391,9 @@ async def snapshot(api, mid, changes, check, *, catalog=None, remember=None):
     return tuple(checked[c] for c in changes)
 
 
-async def verify_selection(api, mid, selection, check, *, catalog=None, known_members=None):
+async def verify_selection(
+    api, mid, selection, check, *, catalog=None, known_members=None, defer_until_renamed=False
+):
     """Confirm the selected scope, including same-sized replacements, just before writing."""
     current, records = await _catalog(api, mid, [i.change for i in selection], check, catalog)
     stale = set()
@@ -406,6 +408,12 @@ async def verify_selection(api, mid, selection, check, *, catalog=None, known_me
             changed = row != Folder(f.title, f.attr, f.count)
         if changed:
             stale.add(item.change.source)
+    # A folder-only plan edits independent names before checking the exact
+    # deletion set. If every rename is stale, this is already the final check.
+    if defer_until_renamed and any(
+        i.change.new_title and i.change.source not in stale for i in selection
+    ):
+        return stale
     deletions = [
         item
         for item in selection
@@ -472,19 +480,44 @@ async def prepare_rename(api, mid, item: CheckedFolder) -> CheckedFolder | None:
     return replace(item, folder=current)
 
 
-async def readback(api, mid, items):
-    if items[0].change.action == "rename_folder":
-        (item,) = items
+def _rename_matches(item: CheckedFolder, current: Folder) -> bool:
+    """Verify the edited fields, not flags recomputed by folder/edit."""
+    expected = item.folder
+    # Before editing we compare the full snapshot. On readback the ordinary
+    # folder and privacy bits must survive; the web form cannot set the rest.
+    if current.attr != expected.attr and current.attr & 3 == expected.attr & 3:
+        diagnostics.reconcile("rename_flags")
+        current = replace(current, attr=expected.attr)
+        # The same archive image can be reclassified together with the flags.
+        # Never excuse a missing image, another upload or a missing type.
+        before = _archive_file(cover_key(expected.cover))
+        if (
+            current.cover_type is not None
+            and expected.cover_type is not None
+            and before
+            and before == _archive_file(cover_key(current.cover))
+        ):
+            current = replace(current, cover_type=expected.cover_type)
+    return _same_form(item, current, title=item.change.new_title)
+
+
+async def read_rename(api, mid, item: CheckedFolder) -> Literal["applied", "lagging", "conflict"]:
+    for attempt in range(2):
         current = await _detail(api, mid, item.change.source)
-        if current and current.title == item.folder.title:
-            if not _same_form(item, current, title=item.folder.title):
-                return [False]
+        if current is None:
+            return "conflict"
+        if current.title != item.folder.title:
+            return "applied" if _rename_matches(item, current) else "conflict"
+        if not _same_form(item, current, title=item.folder.title):
+            return "conflict"
+        if attempt == 0:
             # Only the unchanged old form suggests a lagging replica. Never repeat the edit.
             diagnostics.reconcile("rename_lag")
             await asyncio.sleep(0.2)
-            current = await _detail(api, mid, item.change.source)
-        return [current is not None and _same_form(item, current, title=item.change.new_title)]
+    return "lagging"
 
+
+async def read_deletions(api, mid, items):
     raw = await api.get("folders", up_mid=mid)
     rows = raw.get("list")
     # Absence from a partial or malformed directory is not a successful deletion.

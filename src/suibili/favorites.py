@@ -473,6 +473,7 @@ class Reviewer:
                 self._check,
                 catalog=catalog,
                 known_members={fid: idx.members for fid, idx in indexes.items() if idx},
+                defer_until_renamed=not videos,
             )
             stale.update(i for i in folders if self.checked[i].change.source in changed)
         # Comparison only: a post-write decision always requires a fresh read.
@@ -561,8 +562,7 @@ class Reviewer:
         video_routes = sorted(groups.values(), key=after_copy)
         for group in video_routes:
             items = [self.checked[i] for i in group]
-            await self._write(api, post, group, results, items, before=baseline)
-            if any(results[i] != "applied" for i in group):
+            if not await self._write(api, post, group, results, items, before=baseline):
                 return
             for item in items:
                 c = item.change
@@ -595,20 +595,26 @@ class Reviewer:
             )
 
         for i in renames:
-            await self._write(api, post, [i], results, [after_moves(i)])
-            if results[i] not in {"applied", "stale"}:
+            if not await self._write(api, post, [i], results, [after_moves(i)]):
                 return
         if deletes:
             items = [after_moves(i) for i in deletes]
             if groups or renames:
                 diagnostics.begin_group()
                 changed = await favorite_folders.verify_selection(api, self.mid, items, self._check)
+                # With only independent folder edits this is the first member
+                # check. Report the same stale rows as a deletion-only plan.
+                if not groups:
+                    for i in deletes:
+                        if self.checked[i].change.source in changed:
+                            results[i] = "stale"
                 deletes = [i for i in deletes if self.checked[i].change.source not in changed]
                 items = [item for item in items if item.change.source not in changed]
             if deletes:
                 await self._write(api, post, deletes, results, items)
 
-    async def _write(self, api, post, group, results, items, *, before=None):
+    async def _write(self, api, post, group, results, items, *, before=None) -> bool:
+        """Persist the receipt, then say whether the next independent write may start."""
         diagnostics.begin_group()
         c = items[0].change
         folders = isinstance(items[0], CheckedFolder)
@@ -617,7 +623,7 @@ class Reviewer:
             fresh = await favorite_folders.prepare_rename(api, self.mid, items[0])
             if fresh is None:
                 results[group[0]] = "stale"
-                return
+                return True
             items = [fresh]
         self._check()
         for i in group:
@@ -645,14 +651,23 @@ class Reviewer:
 
         self._check()
         if folders:
-            verified = await favorite_folders.readback(api, self.mid, items)
+            if c.action == "rename_folder":
+                outcome = await favorite_folders.read_rename(api, self.mid, items[0])
+                verified = [outcome == "applied"]
+                # Names are unique and no folder can be both renamed and deleted.
+                # An acknowledged edit still showing the intact old form is local
+                # to this row. A conflicting form or a lost reply is not.
+                proceed = outcome != "conflict"
+            else:
+                verified = await favorite_folders.read_deletions(api, self.mid, items)
+                proceed = all(verified)
             for i, ok in zip(group, verified, strict=True):
                 if ok:
                     results[i] = "applied"
             if lost_ack and not all(verified):
                 raise lost_ack
             self.inbox.advance(self.plan, "running", "running", results)
-            return
+            return proceed
         # Each POST must be confirmed before sending the next one. When
         # that POST has just one resource, one direct read covers both
         # folders and their metadata, which /ids alone does not include.
@@ -691,6 +706,7 @@ class Reviewer:
         if lost_ack and "uncertain" in results:
             raise lost_ack
         self.inbox.advance(self.plan, "running", "running", results)
+        return all(results[i] == "applied" for i in group)
 
 
 async def local_reviewer(enabled, confirm, *, request_id=None):

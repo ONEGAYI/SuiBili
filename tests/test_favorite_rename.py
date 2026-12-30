@@ -10,6 +10,81 @@ from suibili import app, diagnostics
 NEXT = "https://i1.hdslb.com/bfs/archive/" + "a" * 40 + ".jpg"
 
 
+@pytest.mark.parametrize("attr,kind", [(2, 0), (2, 2), (6, 0)])
+async def test_edit_can_normalize_response_flags_without_changing_the_form(catalog, attr, kind):
+    respond = catalog.respond
+
+    def normalize(req):
+        reply = respond(req)
+        if req.url.path.endswith("/edit") and len(catalog.posts) == 1:
+            catalog.rows[44].update(attr=attr, cover_type=kind, cover=COVER.replace("i1.", "i0."))
+        return reply
+
+    catalog.respond = normalize
+    desk = await catalog.reviewer(rename(44), rename(22, "另一夹"), delete(33))
+    await desk.open()
+    result = await desk.execute([0, 1, 2])
+    assert result["results"] == ["applied", "applied", "applied"]
+    assert [url.split("/")[-1] for url, _ in catalog.posts] == ["edit", "edit", "del"]
+    assert catalog.posts[0][1]["privacy"] == "0" and catalog.posts[0][1]["cover"] == COVER
+    assert catalog.reads.count(("info", 44)) == 2
+    assert catalog.reads.count(("ids", 33)) == 1
+
+
+@pytest.mark.parametrize("stale_name", [True, False])
+async def test_delete_rechecks_members_once_even_when_all_renames_stale(catalog, stale_name):
+    desk = await catalog.reviewer(rename(22), delete(44))
+    await desk.open()
+    catalog.reads.clear()
+    if stale_name:
+        catalog.rows[22]["title"] = "另一个名称"
+    catalog.contents[44][0]["id"] = 12345
+    result = await desk.execute([0, 1])
+    assert result["results"] == ["stale" if stale_name else "applied", "stale"]
+    assert catalog.reads.count(("ids", 44)) == 1 and 44 in catalog.rows
+    assert len(catalog.posts) == int(not stale_name)
+
+
+@pytest.mark.parametrize(
+    "change", [dict(attr=3), dict(cover=""), dict(cover=NEXT), dict(intro="changed")]
+)
+async def test_normalized_flags_do_not_hide_unintended_edits(catalog, change):
+    respond = catalog.respond
+
+    def changed(req):
+        reply = respond(req)
+        if req.url.path.endswith("/edit"):
+            catalog.rows[44].update({"attr": 2, "cover_type": 0} | change)
+        return reply
+
+    catalog.respond = changed
+    desk = await catalog.reviewer(rename(44), delete(33))
+    await desk.open()
+    result = await desk.execute([0, 1])
+    assert result["results"] == ["uncertain", "not_sent"]
+    assert len(catalog.posts) == 1
+
+
+async def test_one_unconfirmed_name_does_not_suppress_unrelated_approved_folders(catalog):
+    old = dict(catalog.rows[44])
+    respond = catalog.respond
+
+    def delayed(req):
+        reply = respond(req)
+        if catalog.posts and req.url.path.endswith("/info") and req.url.params["media_id"] == "44":
+            return httpx.Response(200, json={"code": 0, "data": old})
+        return reply
+
+    catalog.respond = delayed
+    desk = await catalog.reviewer(rename(44), rename(22, "另一夹"), delete(33))
+    await desk.open()
+    result = await desk.execute([0, 1, 2])
+    assert result["status"] == "partial"
+    assert result["results"] == ["uncertain", "applied", "applied"]
+    assert [url.split("/")[-1] for url, _ in catalog.posts] == ["edit", "edit", "del"]
+    assert catalog.reads.count(("info", 44)) == 3
+
+
 @pytest.mark.parametrize("incomplete", [{"intro": None}, {"cover": 0}, {"cover_type": False}])
 async def test_only_incomplete_preview_forms_need_an_extra_lookup(catalog, incomplete):
     respond = catalog.respond
