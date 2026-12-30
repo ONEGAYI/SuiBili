@@ -8,7 +8,7 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 
 [交给 Agent 安装](INSTALL.md) · [看效果](#demo) · [让 AI 做笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
 
-**想让 AI 帮你整理收藏？** 把仓库链接和[安装清单](INSTALL.md)交给它即可。Windows 桌面版可以预览真实收藏、批量核对移动和清理失效视频的建议。写入默认关闭，MCP 只能投递或查询，不能替你确认。
+**想让 AI 帮你整理收藏？** 把仓库链接和[安装清单](INSTALL.md)交给它即可。AI 提交一批建议后，Windows 会自动打开审批台。你看封面和去向，勾选要执行的视频，在系统窗口确认一次即可。
 
 <a id="demo"></a>
 
@@ -74,10 +74,17 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 | 读本人历史、使用账号字幕 | Windows 本机登录，手机上的哔哩哔哩 App |
 | 截图和识别画面文字 | PATH 中的 FFmpeg；识字需 Windows 中文 OCR |
 
-**第一步 · 安装**。要用收藏审批台，请在 Windows 上准备 Git、uv 和 WebView2，直接安装仓库当前版。界面随 Python 包安装，不必另装 Node.js。
+**第一步 · 安装**。准备好 Python 3.11 或更高版本和 uv，直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包。Windows 收藏审批台已随包提供，需要 WebView2，无需 Node.js。
 
 ```powershell
-uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"
+uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.7.0/suibili-0.7.0-py3-none-any.whl
+suibili --version
+suibili doctor
+```
+
+Windows 用户再运行以下命令检查审批台、创建开始菜单入口：
+
+```powershell
 suibili desk check
 suibili desk shortcuts
 ```
@@ -85,14 +92,12 @@ suibili desk shortcuts
 开始菜单的 SuiBili 里可选「体验收藏整理」「真实收藏（只读）」或「真实提案核对（禁写）」。查看 `suibili help favorites` 了解接入方法。升级、回退和宿主验证见 [INSTALL.md](INSTALL.md)。
 
 <details>
-<summary>仅需要已发布的阅读工具？安装 Release（v0.6.1 不含审批台）</summary>
+<summary>需要安装仓库 main 分支？</summary>
 
-也可以直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包。两种来源选一种，不要用旧 Release 覆盖仓库当前版。
+已安装 Git 时也可用下面的命令替代上面的安装命令。升级前先关闭审批台并暂停各客户端的 SuiBili 服务。
 
 ```powershell
-uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.6.1/suibili-0.6.1-py3-none-any.whl
-suibili --version
-suibili doctor
+uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"
 ```
 
 </details>
@@ -158,7 +163,7 @@ args = ["--access", "favorites,asr"]
 | 完整教程、版本和状态 | help、doctor、status | bili_help、bili_doctor、bili_status |
 | 视频信息、章节和字幕 | video、read | bili_video、bili_extract |
 | 个人列表、站内搜索 | list、search、uploads、popular | bili_list、bili_search |
-| 收藏整理 | [suibili desk](prototypes/favorites/README.md) | bili_fav_propose、bili_fav_status（默认不注册） |
+| 收藏整理 | [suibili desk](prototypes/favorites/README.md) | bili_fav_propose、bili_fav_open、bili_fav_status（默认不注册） |
 | 评论、弹幕 | comments、danmaku | bili_comments、bili_danmaku |
 | 取图、音轨和本地转写 | media、transcribe | bili_media、bili_transcribe |
 | 保存与检索 | note、find | bili_note、bili_find |
@@ -186,7 +191,7 @@ uv run --frozen ruff check src tests scripts
 
 ## 使用前知道这几件事
 
-- 默认只读 B 站，MCP 无权批准或执行收藏变更。核对台只有手动开启写入并在本机确认后才会修改收藏。请只处理有权使用的内容。
+- 默认只读 B 站。审批台的系统确认仅授权本批勾选项；MCP 能打开窗口、查询结果，不能代为批准。请只处理有权使用的内容。
 - 图文导出一次最多十分钟，长课请按章分段。OCR 可能漏字或认错，重要词请回看原图。
 - 笔记保存在本机，默认不接入你的外部笔记库。分享 Markdown 时记得带上 `images/`，并检查内容是否适合公开。
 - 账号与匿名笔记分区保存。登录态与真实收藏提案受 Windows 用户级保护，笔记和图片本身是可读文件。

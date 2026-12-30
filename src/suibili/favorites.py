@@ -1,10 +1,11 @@
 """Account-bound favorite proposals. MCP can enqueue and inspect, never execute."""
 
+import asyncio
 import json
 import re
 import unicodedata
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from threading import Event
 from time import time
@@ -17,9 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import app, diagnostics
 from .auth.storage import Store
 from .contracts import SuiError
-from .library import invalid_candidate
+from .library import cover_key, invalid_candidate
 from .network import Api, Network
-from .network.favorites import deal
+from .network.favorites import write
 
 FolderId = Annotated[int, Field(gt=0, lt=2**63, strict=True)]
 TTL = 600
@@ -144,10 +145,24 @@ async def _inbox():
     return Inbox(app.home(), space)
 
 
+def handoff(plan):
+    if plan["status"] == "pending":
+        from .desktop import request_review
+
+        plan["window"] = request_review(plan["id"], app.home())
+    return plan
+
+
 @app.public
-async def propose(changes: list[Change]) -> dict:
+async def propose(changes: list[Change], *, open_review: bool = True) -> dict:
     validate_batch(changes)
-    return (await _inbox()).submit(changes)
+    plan = (await _inbox()).submit(changes)
+    return handoff(plan) if open_review else plan
+
+
+@app.public
+async def open_proposal(plan_id: str) -> dict:
+    return handoff((await _inbox()).status(plan_id))
 
 
 @app.public
@@ -168,29 +183,99 @@ def owner(profile):
     return mid
 
 
-async def membership(api, mid, aid, change):
-    raw = await api.get("favorite_membership", up_mid=mid, rid=aid, type=2)
+def folder_records(raw, mid, wanted):
     records = {}
     for row in raw.get("list") or []:
         require(isinstance(row, dict) and type(row.get("id")) is int)
         folder = row["id"]
-        if folder not in (change.source, change.target):
+        if folder not in wanted:
             continue
         require(type(row.get("mid")) is int and row["mid"] == mid and folder not in records)
         require(isinstance(row.get("title"), str) and row["title"].strip())
         require(type(row.get("attr")) is int and row["attr"] >= 0)
-        flag = row.get("fav_state")
-        require(type(flag) is int and flag in (0, 1))
-        records[folder] = (row["title"], row["attr"], bool(flag))
-    require(all(k in records for k in [change.source, change.target] if k is not None))
+        records[folder] = row
+    require(records.keys() == wanted)
     return records
 
 
-async def invalid_in_folder(api, source, requested, check, pages=None):
-    # One scan per folder at display time. Before a write re-fetch the exact page;
-    # earlier approved deletions can also shift one row onto the preceding page.
+async def parallel(keys, read, check):
+    """Short read waves, preserving proposal order even if responses arrive out of order."""
+    keys = list(dict.fromkeys(keys))
+    result = {}
+    for start in range(0, len(keys), 6):
+        check()
+        group = keys[start : start + 6]
+        values = await asyncio.gather(*(read(k) for k in group), return_exceptions=True)
+        check()
+        for key, value in zip(group, values, strict=True):
+            if isinstance(value, BaseException):
+                raise value
+            result[key] = value
+    return result
+
+
+@dataclass
+class FolderIndex:
+    name: str
+    attr: int
+    aids: set[int]
+    pages: dict[str, int]
+
+
+async def folder_indexes(api, mid, changes, check):
+    """One directory and one compact ID list per folder instead of one lookup per BV."""
+    folders = {f for c in changes for f in (c.source, c.target) if f is not None}
+    if len(folders) + 1 >= len(changes):
+        return {}
+
+    async def fetch(fid):
+        if fid is None:
+            return await api.get("folders", up_mid=mid)
+        return await api.get("favorite_ids", media_id=fid, platform="web")
+
+    data = await parallel([None, *sorted(folders)], fetch, check)
+    meta = folder_records(data[None], mid, folders)
+    indexes = {}
+    for fid, record in meta.items():
+        rows = data[fid].get("medias")
+        count = record.get("media_count")
+        # Only a complete set proves absence. Use the exact per-video query on count drift.
+        if not isinstance(rows, list) or type(count) is not int or len(rows) != count:
+            continue
+        aids, pages, seen = set(), {}, set()
+        for pos, row in enumerate(rows):
+            require(isinstance(row, dict))
+            kind, aid = row.get("type"), row.get("id")
+            require(type(kind) is int and type(aid) is int and aid > 0)
+            seen.add((kind, aid))
+            if kind == 2:
+                aids.add(aid)
+                bv = row.get("bvid") or row.get("bv_id")
+                if isinstance(bv, str):
+                    pages[bv] = pos // 20 + 1
+        if len(seen) == count:
+            indexes[fid] = FolderIndex(record["title"], record["attr"], aids, pages)
+    return indexes
+
+
+async def membership(api, mid, aid, change, indexes):
+    wanted = {change.source, change.target} - {None}
+    if wanted <= indexes.keys():
+        return {
+            fid: (indexes[fid].name, indexes[fid].attr, aid in indexes[fid].aids) for fid in wanted
+        }
+    raw = await api.get("favorite_membership", up_mid=mid, rid=aid, type=2)
+    records = folder_records(raw, mid, wanted)
+    for row in records.values():
+        flag = row.get("fav_state")
+        require(type(flag) is int and flag in (0, 1))
+    return {fid: (r["title"], r["attr"], bool(r["fav_state"])) for fid, r in records.items()}
+
+
+async def invalid_in_folder(api, source, requested, check):
+    # Without page hints, scan once per folder, not once per invalid video.
     found = {}
-    for page in pages or range(1, 501):
+    for page in range(1, 501):
         check()
         data = await api.get("favorites", media_id=source, pn=page, ps=20, platform="web")
         check()
@@ -204,7 +289,7 @@ async def invalid_in_folder(api, source, requested, check, pages=None):
                 found[bv] = (row, page)
         if len(found) == len(requested):
             return found
-        if pages is None and (not rows or data.get("has_more") is not True):
+        if not rows or data.get("has_more") is not True:
             break
     raise SuiError("INVALID_REQUEST")
 
@@ -217,6 +302,8 @@ class Checked:
     author: str
     folders: dict
     invalid_flag: int | None
+    cover_key: str | None = field(default=None, compare=False)
+    duration: int | None = field(default=None, compare=False)
 
     def display(self):
         def describe(fid):
@@ -236,19 +323,22 @@ class Checked:
         )
 
 
-async def inspect(api, mid, c, check, invalid=None):
+async def inspect(api, mid, c, check, indexes, row):
     check()
-    if c.action == "cleanup":
-        row = invalid
-        require(row is not None and invalid_candidate(row))
+    if row is not None:
+        require(row.get("type") == 2)
+        require(invalid_candidate(row) if c.action == "cleanup" else not invalid_candidate(row))
         aid = row["id"]
         title = row["title"]
-        name = (row.get("upper") or {}).get("name") or ""
-        flag = row["attr"]
+        name = (row.get("upper") or row.get("owner") or {}).get("name") or ""
+        flag = row["attr"] if c.action == "cleanup" else None
+        key, duration = cover_key(row.get("cover")), row.get("duration")
     else:
-        data = await api.detail(c.bvid)
+        require(c.action != "cleanup")
+        data = await api.detail(c.bvid, include_cover=True)
         require(data["bvid"] == c.bvid)
         aid, title, name, flag = data["aid"], data["title"], data["uploader"], None
+        key, duration = data.get("cover_key"), data.get("total_duration")
     require(
         type(aid) is int
         and aid > 0
@@ -257,29 +347,30 @@ async def inspect(api, mid, c, check, invalid=None):
         and isinstance(name, str)
     )
     check()
-    folders = await membership(api, mid, aid, c)
+    folders = await membership(api, mid, aid, c, indexes)
     check()
     if c.source is not None:
         require(folders[c.source][2])
     if c.target is not None:
         require(not folders[c.target][2])
-    return Checked(c, aid, title, name, folders, flag)
+    return Checked(c, aid, title, name, folders, flag, key, duration)
 
 
 class Reviewer:
     """Local-only executor. No write without the opt-in, a frozen selection and native consent."""
 
-    def __init__(self, inbox, api, lease, *, enabled=False, confirm=None):
+    def __init__(self, inbox, api, lease, *, enabled=False, confirm=None, request_id=None):
         self.inbox = inbox
         self.api = api
         self.lease = lease
         self.enabled = enabled is True
+        self.request_id = request_id
         self.confirm = confirm
         self.plan = None
         self.checked = ()
         self.mid = None
         self._cancelled = Event()
-        self._invalid = {}
+        self._pages = {}
 
     def cancel(self):
         self._cancelled.set()
@@ -288,38 +379,68 @@ class Reviewer:
         if self._cancelled.is_set() or time() >= self.plan["deadline"]:
             raise SuiError("SESSION_BUSY")
 
+    async def _snapshot(self, api, changes):
+        indexes = await folder_indexes(api, self.mid, changes, self._check)
+        for c in changes:
+            if c.source in indexes and c.bvid in indexes[c.source].pages:
+                self._pages[c.bvid] = indexes[c.source].pages[c.bvid]
+
+        async def page(key):
+            source, pn = key
+            data = await api.get("favorites", media_id=source, pn=pn, ps=20, platform="web")
+            rows = data.get("medias") or []
+            require(isinstance(rows, list) and len(rows) <= 20)
+            return rows
+
+        pages = await parallel(
+            ((c.source, self._pages[c.bvid]) for c in changes if c.bvid in self._pages),
+            page,
+            self._check,
+        )
+        videos = {}
+        for (fid, _), rows in pages.items():
+            for row in rows:
+                require(isinstance(row, dict))
+                videos[fid, row.get("bvid") or row.get("bv_id")] = row
+
+        missing = {}
+        for c in changes:
+            if c.action == "cleanup" and (c.source, c.bvid) not in videos:
+                missing.setdefault(c.source, set()).add(c.bvid)
+        for source, wanted in missing.items():
+            found = await invalid_in_folder(api, source, wanted, self._check)
+            for bv, (row, pn) in found.items():
+                self._pages[bv] = pn
+                videos[source, bv] = row
+
+        async def read(c):
+            return await inspect(
+                api, self.mid, c, self._check, indexes, videos.get((c.source, c.bvid))
+            )
+
+        checked = await parallel(changes, read, self._check)
+        return tuple(checked.values())
+
     async def open(self):
         if diagnostics.is_mcp():
             raise SuiError("ACCESS_DENIED")
         p = self.inbox.pending()
-        if not p:
+        if not p or (self.request_id is not None and self.request_id != p["id"]):
             return {"status": "empty"}
         self.plan = p
         self.checked = ()
+        self._pages.clear()
         changes = [Change.model_validate(row) for row in p["changes"]]
         validate_batch(changes)
         self._check()
-        self.mid = owner(await self.api.get("profile"))
-        self._invalid = {}
-        for source in dict.fromkeys(c.source for c in changes if c.action == "cleanup"):
-            wanted = {c.bvid for c in changes if c.source == source}
-            self._invalid.update(await invalid_in_folder(self.api, source, wanted, self._check))
-        self.checked = tuple(
-            [
-                await inspect(
-                    self.api,
-                    self.mid,
-                    c,
-                    self._check,
-                    self._invalid[c.bvid][0] if c.action == "cleanup" else None,
-                )
-                for c in changes
-            ]
-        )
+        async with self.api.pool():
+            self.mid = owner(await self.api.get("profile"))
+            self.checked = await self._snapshot(self.api, changes)
         require(self.inbox.status(p["id"])["status"] == "pending")
         return {
             **summary(p),
             "enabled": self.enabled,
+            "interactive": self.request_id is not None,
             "rows": [item.display() for item in self.checked],
         }
 
@@ -328,7 +449,9 @@ class Reviewer:
         return self.inbox.advance(self.plan, "pending", "rejected")
 
     async def execute(self, selection):
-        if diagnostics.is_mcp() or not self.enabled or not self.confirm:
+        if diagnostics.is_mcp() or not self.confirm:
+            raise SuiError("ACCESS_DENIED")
+        if not self.enabled and not (self.plan and self.request_id == self.plan["id"]):
             raise SuiError("ACCESS_DENIED")
         require(self.plan and self.checked and isinstance(selection, list) and selection)
         require(all(type(i) is int and 0 <= i < len(self.checked) for i in selection))
@@ -344,18 +467,18 @@ class Reviewer:
         error = None
         try:
             with self.lease(self.inbox.space) as (api, post):
-                require(owner(await api.get("profile")) == self.mid)
-                for i in chosen:
-                    checked = self.checked[i]
-                    c = checked.change
-                    row = None
-                    if c.action == "cleanup":
-                        page = self._invalid[c.bvid][1]
-                        pages = [page, page - 1] if page > 1 else [page]
-                        fresh = await invalid_in_folder(api, c.source, {c.bvid}, self._check, pages)
-                        row = fresh[c.bvid][0]
-                    require(await inspect(api, self.mid, c, self._check, row) == checked)
-                    await self._write(api, post, i, checked, results)
+                async with api.pool():
+                    require(owner(await api.get("profile")) == self.mid)
+                    selection = tuple(self.checked[i] for i in chosen)
+                    require(await self._snapshot(api, [r.change for r in selection]) == selection)
+                    groups = {}
+                    for i in chosen:
+                        c = self.checked[i].change
+                        # Add (no source folder) has only a single-video endpoint.
+                        route = (c.action, c.source, c.target, i if c.action == "add" else None)
+                        groups.setdefault(route, []).append(i)
+                    for group in groups.values():
+                        await self._write(api, post, group, results)
         except Exception as exc:
             # Never retry: a timed-out server may have committed the request.
             error = exc.code if isinstance(exc, SuiError) else "INTERNAL_ERROR"
@@ -369,31 +492,42 @@ class Reviewer:
             return self.inbox.status(self.plan["id"])
         return self.inbox.advance(self.plan, "running", final, results, error)
 
-    async def _write(self, api, post, i, checked, results):
-        c = checked.change
-        expected = checked.folders.copy()
+    async def _write(self, api, post, group, results):
+        items = [self.checked[i] for i in group]
+        c = items[0].change
+        aids = [r.aid for r in items]
+        expected = [r.folders.copy() for r in items]
 
-        async def step(folder, add):
-            # Persist an uncertain intent before sending, even if the process dies mid-call.
+        async def step(adding):
             self._check()
-            results[i] = "uncertain"
+            for i in group:
+                results[i] = "uncertain"
             self.inbox.advance(self.plan, "running", "running", results)
             self._check()
-            await post(checked.aid, folder, add)
-            expected[folder] = (*expected[folder][:2], add)
+            await post(self.mid, aids, c.source, c.target if adding else None)
             self._check()
-            require(await membership(api, self.mid, checked.aid, c) == expected)
-            results[i] = "copied" if add and c.action == "move" else "applied"
+            indexes = await folder_indexes(api, self.mid, [r.change for r in items], self._check)
+
+            async def read(aid):
+                return await membership(api, self.mid, aid, c, indexes)
+
+            actual = await parallel(aids, read, self._check)
+            folder = c.target if adding else c.source
+            for i, aid, state in zip(group, aids, expected, strict=True):
+                state[folder] = (*state[folder][:2], adding)
+                if actual[aid] == state:
+                    results[i] = "copied" if adding and c.action == "move" else "applied"
+            require("uncertain" not in results)
             self.inbox.advance(self.plan, "running", "running", results)
 
         if c.target:
-            await step(c.target, True)
+            await step(True)
         if c.action in {"move", "cleanup", "remove"}:
-            await step(c.source, False)
+            await step(False)
 
 
-async def local_reviewer(enabled, confirm):
-    """Only the user-launched approval window calls this, never a tool or read-only viewer."""
+async def local_reviewer(enabled, confirm, *, request_id=None):
+    """Only the local approval window supplies native consent, never an MCP tool."""
     if diagnostics.is_mcp():
         raise SuiError("ACCESS_DENIED")
     auth = app.session()
@@ -406,8 +540,13 @@ async def local_reviewer(enabled, confirm):
     def lease(expected):
         with auth.favorite_lease(expected) as current:
             network = Network()
-            yield Api(network, current), partial(deal, network, current)
+            yield Api(network, current), partial(write, network, current)
 
     return Reviewer(
-        Inbox(app.home(), space), Api(Network(), cookies), lease, enabled=enabled, confirm=confirm
+        Inbox(app.home(), space),
+        Api(Network(), cookies),
+        lease,
+        enabled=enabled,
+        confirm=confirm,
+        request_id=request_id,
     )

@@ -20,6 +20,7 @@ suibili read $url --limit 6
 | 为笔记另做 HTML 精排阅读版（可选） | `suibili help layout` |
 | 安装、升级、启动与自检 | `suibili help install` |
 | 扫码、找回观看位置、稍后再看、收藏 | `suibili help account` |
+| AI 整理收藏、打开审批台、批量确认 | `suibili help favorites` |
 | 读字幕、翻页、搜索视频、查评论和弹幕 | `suibili help reading` |
 | 智能选帧、定点截图、核词、音频和短片 | `suibili help media` |
 | 手写批注、离线查笔记、恢复索引 | `suibili help notes` |
@@ -141,7 +142,7 @@ suibili note $url --duration-ms 180000 `
 
 ## install · 安装、更新与检查
 
-需要 Windows 收藏审批台时，优先按[仓库安装清单](https://github.com/ONEGAYI/SuiBili/blob/main/INSTALL.md)安装当前版。v0.6.1 的历史 Release 不含此功能，单看版本号无法区分。可运行 `suibili desk check` 做不弹窗的本地自检。
+从 v0.7.0 起，Windows 收藏审批台随正式版安装。需要从仓库安装或接入多个客户端时，见[安装清单](https://github.com/ONEGAYI/SuiBili/blob/main/INSTALL.md)。
 
 推荐 Windows、Python 3.11 或更高版本和 uv。在 [GitHub Releases](https://github.com/ONEGAYI/SuiBili/releases/latest) 的附件里复制 `.whl` 文件的链接。下面的命令会让你粘贴链接，uv 会在独立环境中安装 CLI、MCP 和 Python 依赖。无需下载源码或浏览器插件。
 
@@ -152,7 +153,7 @@ suibili --version
 suibili doctor
 ```
 
-升级时先关闭正在使用 SuiBili 的 MCP 客户端。重新执行第一行，粘贴新版链接，改用 `uv tool install --reinstall $wheel`。确认版本后再启动客户端。如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。
+升级时先关闭审批台并暂停各客户端的 SuiBili 服务。重新执行第一行，粘贴新版链接，改用 `uv tool install --reinstall $wheel`。Windows 上运行 `suibili desk check` 自检，运行 `suibili desk shortcuts` 创建或更新开始菜单入口，再重载各客户端的服务。如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。
 
 只读文字不需要 FFmpeg。截图、音轨、片段和从视频转写需要本机 PATH 上有 FFmpeg。Windows 通过用户级 DPAPI 保存登录态；没有可用安全存储时使用匿名模式。本机 OCR 依赖 Windows 中文识别能力，不可用仍可看原图。`doctor` 只检查工具与配置，不证明登录有效、模型已就绪。
 
@@ -173,7 +174,8 @@ Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili de
 
 - 用 `bili_fav_propose(changes=[...])` 投递 1–20 个不同 BV 的建议。每项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove 只需 source。夹号为 media_id。
 - `invalid_candidate=true` 的视频可另组一批 cleanup，只需 source。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
-- `suibili desk review` 默认禁写。本人可点开看来源、去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。需要实际执行时，仅由本人另行运行 `suibili desk review --enable-writes`，在系统窗口核对整批后确认。此开关不写入 MCP 配置，Agent 不代操作。
+- 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)`，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
+- 看封面、标题和去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。点「确认执行」后，系统窗口只为本批勾选项请求一次写入许可。取消可继续改选，关窗不会批准。开始菜单「04 真实提案核对（禁写）」仍只供查看和拒绝。
 - 移动先加到目标夹、回读核实，才从源夹移除。若结果是 partial、uncertain 或 copied，请先在 B 站核对。删除不保证能恢复。
 
 ## account · 从观看位置接着读
@@ -347,7 +349,7 @@ args = ["--access", "media,notes"]
 | 匿名元数据、站内搜索、热门、UP 主投稿 | bili_video、bili_search | 不需要额外授权 |
 | 分 P 字幕、章节、评论、弹幕 | bili_extract、bili_comments、bili_danmaku | 公开内容默认可读；支持账号的工具传 account=true 时另需 content |
 | 观看历史、稍后再看、收藏 | bili_list | 分别为 history、toview、favorites |
-| 仅投递与查询本地收藏提案 | bili_fav_propose、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
+| 投递、重开审批台、查询本地收藏提案 | bili_fav_propose、bili_fav_open、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
 | 取图、音轨和短片 | bili_media | media |
 | 本地转写 | bili_transcribe | asr |
 | 新建笔记、离线查找 | bili_note、bili_find | notes；导出截图另需 media |

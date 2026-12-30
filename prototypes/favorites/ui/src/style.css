@@ -93,6 +93,8 @@ h1 small {font-weight:500;font-size:16px;color:var(--muted);letter-spacing:0}
 .marquee {position:absolute;pointer-events:none;border:1px solid #128977;background:#12ae8724;z-index:2;border-radius:4px}
 .video .check {height:100%;touch-action:none}
 .cover {position:relative;flex-shrink:0;width:110px;aspect-ratio:16/9;border-radius:7px;overflow:hidden;background:#21324b;margin-left:12px}
+:is(.shelf,.approval) .cover {display:grid;place-items:center;background:#e3ebef;color:#94a6b1}
+:is(.shelf,.approval) .cover img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .cover span {position:absolute;right:4px;bottom:4px;padding:0 4px;background:#061019c9;
   font-size:11px;line-height:16px;border-radius:4px;color:white;font-weight:500}
 .description {margin-left:16px;flex-shrink:1;max-width:56%;overflow:hidden}

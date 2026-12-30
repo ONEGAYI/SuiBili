@@ -3,7 +3,7 @@
 import asyncio
 import re
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from urllib.parse import urljoin
 
@@ -64,6 +64,17 @@ def _cookie_header(allowed: tuple[str, ...], cookies: Mapping[str, str] | None) 
 class Network:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
         self._transport = transport
+        self._pool = None
+
+    @asynccontextmanager
+    async def pool(self):
+        """Reuse connections within one operation and event loop, never a cookie jar."""
+        async with self._transport or httpx.AsyncHTTPTransport(trust_env=False) as transport:
+            self._pool = transport
+            try:
+                yield
+            finally:
+                self._pool = None
 
     async def request(
         self,
@@ -96,7 +107,12 @@ class Network:
         return await self._view(url, cookies=cookies, include_ids=False)
 
     async def _view(
-        self, url: str, *, cookies: Mapping[str, str] | None, include_ids: bool
+        self,
+        url: str,
+        *,
+        cookies: Mapping[str, str] | None,
+        include_ids: bool,
+        include_cover: bool = False,
     ) -> dict:
         target, page = parse_reference(url)
         visited = set()
@@ -125,6 +141,7 @@ class Network:
             page or 1,
             session_sent=bool(session_headers),
             include_ids=include_ids,
+            include_cover=include_cover,
         )
 
     async def _read(
@@ -186,9 +203,12 @@ class Network:
         )
         try:
             async with asyncio.timeout(timeout):
-                async with self._transport or httpx.AsyncHTTPTransport(
-                    trust_env=False
-                ) as transport:
+                scope = (
+                    nullcontext(self._pool)
+                    if self._pool is not None
+                    else (self._transport or httpx.AsyncHTTPTransport(trust_env=False))
+                )
+                async with scope as transport:
                     response = await transport.handle_async_request(request)
                     response.request = request
                     diagnostics.http_status(response.status_code)

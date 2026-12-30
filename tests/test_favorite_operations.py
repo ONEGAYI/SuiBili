@@ -1,6 +1,6 @@
 """Closed-loop synthetic membership. No real sessions or external services."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from urllib.parse import parse_qs
 
 import httpx
@@ -17,6 +17,8 @@ SPACE = "account-" + "a" * 32
 
 
 class Fake:
+    pool = staticmethod(nullcontext)
+
     def __init__(self):
         self.ids = {11}
         self.posts = []
@@ -55,7 +57,7 @@ class Fake:
             ]
         }
 
-    async def detail(self, bvid):
+    async def detail(self, bvid, *, include_cover=False):
         return {
             "bvid": bvid,
             "title": "实际标题",
@@ -63,7 +65,10 @@ class Fake:
             "uploader": "实际作者",
         }
 
-    async def post(self, aid, folder, add):
+    async def post(self, mid, aids, source, target):
+        assert mid == 20
+        (aid,) = aids
+        folder, add = target or source, target is not None
         self.posts.append((aid, folder, add))
         if self.uncertain:
             raise SuiError("NETWORK_TIMEOUT")
@@ -202,7 +207,7 @@ async def test_unconfirmed_destination_does_not_remove_source(box):
 
 async def test_timeout_stops_batch_and_never_retries(box):
     fake = Fake()
-    key, view = setup_review(box, fake, [request(), request(bvid="BVabcdefghij")])
+    key, view = setup_review(box, fake, [request(), request("copy", bvid="BVabcdefghij")])
     await view.open()
     fake.uncertain = True
     await view.execute([0, 1])
@@ -258,9 +263,106 @@ async def test_mcp_proposal_is_opt_in_never_approval(tmp_path, monkeypatch):
             for tool in await service.list_tools():
                 if tool.name == "bili_fav_propose":
                     assert tool.annotations.openWorldHint is True
-            assert names == ({"bili_fav_propose", "bili_fav_status"} if len(grants) == 2 else set())
+            assert names == (
+                {"bili_fav_propose", "bili_fav_status", "bili_fav_open"}
+                if len(grants) == 2
+                else set()
+            )
     with mcp_access.override(frozenset()), diagnostics.mcp_call():
         assert (await propose([request()]))["error"] == "ACCESS_DENIED"
+
+
+async def test_auto_handoff_and_reopen_only_existing_pending(box, tmp_path, monkeypatch):
+    from suibili import desktop, favorites
+
+    async def inbox():
+        return box
+
+    calls = []
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    monkeypatch.setattr(favorites, "_inbox", inbox)
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw)))
+    with (
+        mcp_access.override(frozenset({"favorites", "favorite_proposals"})),
+        diagnostics.mcp_call(),
+    ):
+        result = await propose([request()])
+        assert result["status"] == "pending" and result["window"] == "requested"
+        key = result["id"]
+        argv, kwargs = calls[0]
+        assert argv[1:] == ["-I", "-m", "suibili.desktop.approval", key]
+        assert str(argv[0]).endswith("pythonw.exe") and kwargs["env"]["SUIBILI_HOME"] == str(
+            tmp_path
+        )
+        assert all(
+            kwargs[port] == desktop.subprocess.DEVNULL for port in ("stdin", "stdout", "stderr")
+        )
+        assert (await propose([request()]))["error"] == "SESSION_BUSY" and len(calls) == 1
+        assert (await favorites.open_proposal(key))["window"] == "requested"
+    box.advance(box.pending(), "pending", "rejected")
+    with diagnostics.mcp_call():
+        assert (await favorites.open_proposal(key))["status"] == "rejected"
+    assert len(calls) == 2
+
+
+async def test_window_failure_keeps_pending_id(box, tmp_path, monkeypatch):
+    from suibili import desktop, favorites
+
+    async def inbox():
+        return box
+
+    def failed(*a, **kw):
+        raise OSError("not available")
+
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    monkeypatch.setattr(favorites, "_inbox", inbox)
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
+    monkeypatch.setattr(desktop.subprocess, "Popen", failed)
+    with diagnostics.mcp_call():
+        result = await propose([request()])
+    assert result["window"] == "unavailable" and result["id"] == box.pending()["id"]
+
+
+async def test_interactive_desk_is_bound_and_consent_is_one_shot(box):
+    fake = Fake()
+    key, _ = setup_review(box, fake)
+    other = Reviewer(box, fake, fake.lease, request_id="c" * 32, confirm=lambda *_: True)
+    assert (await other.open())["status"] == "empty" and not other.plan
+    answers = iter((False, True))
+    view = Reviewer(box, fake, fake.lease, request_id=key, confirm=lambda *_: next(answers))
+    state = await view.open()
+    assert state["interactive"] and not state["enabled"] and not fake.posts
+    assert (await view.execute([0]))["status"] == "pending" and not fake.posts
+    assert (await view.execute([0]))["status"] == "applied"
+    assert fake.posts == [(100, 22, True), (100, 11, False)] and not view.enabled
+
+
+async def test_pool_lifetime_and_cookie_isolation(monkeypatch):
+    calls = []
+    opened = []
+    closed = []
+
+    class Pool(httpx.MockTransport):
+        def __init__(self, *, trust_env):
+            assert not trust_env
+            opened.append(self)
+            super().__init__(self.respond)
+
+        def respond(self, req):
+            calls.append(req.headers.get("Cookie"))
+            return httpx.Response(200, json={"code": 0}, headers={"Set-Cookie": "forbidden=1"})
+
+        async def aclose(self):
+            closed.append(self)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", Pool)
+    net = Network()
+    async with net.pool():
+        await net.request("GET", "profile", cookies={"SESSDATA": "one"})
+        await net.request("GET", "profile")
+        assert len(opened) == 1 and not closed
+    assert calls == ["SESSDATA=one", None] and closed == opened
 
 
 async def test_preflight_merges_invalid_scan_and_checks_deadline(box, monkeypatch):

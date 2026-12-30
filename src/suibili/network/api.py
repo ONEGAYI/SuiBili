@@ -44,6 +44,7 @@ _ROUTES = {
     "favorites": _Read(
         "/x/v3/fav/resource/list", ("media_id", "ps", "pn", "platform"), private=True
     ),
+    "favorite_ids": _Read("/x/v3/fav/resource/ids", ("media_id", "platform"), private=True),
     "player": _Read("/x/player/wbi/v2", ("bvid", "cid", "aid"), session=True, signed=True),
     "playurl": _Read(
         "/x/player/wbi/playurl", ("bvid", "cid", "qn", "fnval", "fourk"), session=True, signed=True
@@ -85,7 +86,9 @@ def _object(content: bytes) -> dict:
     return body
 
 
-def _data(content: bytes, *, sent_ticket: bool = False, key_lookup: bool = False) -> dict:
+def _data(
+    content: bytes, *, sent_ticket: bool = False, key_lookup: bool = False, media_list: bool = False
+) -> dict:
     body = _object(content)
     code = body.get("code")
     if type(code) is not int:
@@ -103,6 +106,10 @@ def _data(content: bytes, *, sent_ticket: bool = False, key_lookup: bool = False
     elif code != 0:
         raise SuiError("BAD_RESPONSE")
     data = body.get("data")
+    if media_list:
+        if data is not None and not isinstance(data, list):
+            raise SuiError("BAD_RESPONSE")
+        return {"medias": data}
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -167,8 +174,15 @@ class Api:
     def authenticated(self) -> bool:
         return bool(self._cookies)
 
-    async def detail(self, url: str) -> dict:
+    def pool(self):
+        return self._network.pool()
+
+    async def detail(self, url: str, *, include_cover: bool = False) -> dict:
         with track_expiry(self._cookies, self._on_expired):
+            if include_cover:
+                return await self._network._view(
+                    url, cookies=self._cookies, include_ids=True, include_cover=True
+                )
             return await self._network._view(url, cookies=self._cookies, include_ids=True)
 
     async def get(self, endpoint: str, **params: str | int) -> dict:
@@ -195,7 +209,7 @@ class Api:
             content = await self._network._read(
                 url, params=None if route.signed else fields, cookies=cookies
             )
-            return _data(content, sent_ticket=bool(cookies))
+            return _data(content, sent_ticket=bool(cookies), media_list=endpoint == "favorite_ids")
 
     async def subtitle(self, url: str) -> dict:
         diagnostics.stage("subtitle")

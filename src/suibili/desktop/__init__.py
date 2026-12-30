@@ -2,10 +2,34 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from importlib.util import find_spec
 from pathlib import Path
+
+
+def request_review(plan_id: str, home: Path) -> str:
+    """Hand a single pending ID to the installed GUI, without inheriting MCP pipes."""
+    if not re.fullmatch(r"[0-9a-f]{32}", plan_id):
+        return "unavailable"
+    try:
+        if not probe()["ready"]:
+            return "unavailable"
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        subprocess.Popen(
+            [str(pythonw), "-I", "-m", "suibili.desktop.approval", plan_id],
+            cwd=pythonw.parent,
+            env={**os.environ, "SUIBILI_HOME": str(home)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    except (OSError, ValueError, ImportError):
+        return "unavailable"
+    return "requested"
 
 
 def shortcut_specs(executable: Path):

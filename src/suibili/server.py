@@ -241,17 +241,27 @@ def make_server() -> FastMCP:
             return await app.find(query, limit=limit, account=account)
 
     if {"favorites", "favorite_proposals"}.issubset(mcp_access.effective()):
-        from .favorites import Change, proposal_status, propose
+        from .favorites import Change, open_proposal, proposal_status, propose
 
         @server.tool(
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=False, openWorldHint=True
             )
         )
-        async def bili_fav_propose(changes: list[Change]) -> app.Result:
-            """向本地核对台投递 1–20 项，不执行。source/target 是本人收藏夹 media_id。move/copy 需两者，add 只需目标，remove/cleanup 只需来源。cleanup 仅支持 invalid_candidate=true，必须单独成单。禁止代操作审批台。"""
+        async def bili_fav_propose(changes: list[Change], open_review: bool = True) -> app.Result:
+            """投递 1–20 项，默认自动为用户打开本机审批台，无需用户输命令。只入队时 open_review=false。source/target 是本人收藏夹 media_id。move/copy 需两者，add 只需目标，remove/cleanup 只需来源。cleanup 仅支持 invalid_candidate=true，必须单独成单。若未看到窗口，用 bili_fav_open 重开原单，不要重复投递或代用户确认。"""
             with diagnostics.mcp_call():
-                return await propose(changes)
+                return await propose(changes, open_review=open_review)
+
+        @server.tool(
+            annotations=ToolAnnotations(
+                readOnlyHint=False, destructiveHint=False, openWorldHint=True
+            )
+        )
+        async def bili_fav_open(plan_id: str) -> app.Result:
+            """用户要求重新打开时，唤起该待审提案的本机窗口，无需用户输命令。不提交、不批准。"""
+            with diagnostics.mcp_call():
+                return await open_proposal(plan_id)
 
         @server.tool(annotations=offline)
         async def bili_fav_status(plan_id: str) -> app.Result:

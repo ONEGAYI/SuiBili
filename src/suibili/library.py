@@ -143,6 +143,11 @@ def _video(row: dict) -> dict:
     }
 
 
+def cover_key(url: object) -> str | None:
+    match = _COVER.fullmatch(_text(url))
+    return "/".join(match.groups()) if match else None
+
+
 def invalid_candidate(row: dict) -> bool:
     """Conservative hint, never an instruction or permission to remove a video."""
     return (
@@ -169,8 +174,7 @@ async def _collection(
     items = [dict(_video(row), invalid_candidate=invalid_candidate(row)) for row in rows]
     if include_cover:
         for item, row in zip(items, rows, strict=True):
-            cover = _COVER.fullmatch(_text(row.get("cover")))
-            item["cover_key"] = "/".join(cover.groups()) if cover else None
+            item["cover_key"] = cover_key(row.get("cover"))
     return items, f"{prefix}:{page + 1}" if rows and has_more else None
 
 

@@ -12,9 +12,7 @@
 .shelf .filler {flex:0 0 32px}
 .shelf .target {width:clamp(112px,13vw,200px);min-width:0}
 .shelf .target svg {flex-shrink:0}
-.shelf .cover {display:grid;place-items:center;background:#e3ebef;color:#94a6b1;width:122px}
-.shelf .cover span {color:white}
-.shelf .cover img {width:100%;height:100%;object-fit:cover}
+.shelf .cover {width:122px}
 .shelf .meta {margin-top:4px}
 .invalid-mark {font-size:12px;color:#9c5543;flex-shrink:0}
 .shelf dialog {position:fixed;margin:auto;width:440px;border-radius:16px;padding:24px;box-shadow:0 18px 60px #142d3922;

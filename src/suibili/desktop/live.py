@@ -140,19 +140,21 @@ class Feed:
 
     async def _images(self, ids):
         limit = asyncio.Semaphore(4)
+        network = Network()
 
         async def fetch(key):
             async with limit:
                 if key not in self.cache and not self.stopped.is_set() and not self.rate_limited:
                     try:
-                        self.cache[key] = await thumbnail(Network(), key)
+                        self.cache[key] = await thumbnail(network, key)
                     except SuiError as exc:
                         if exc.code == "RATE_LIMITED":
                             self.rate_limited = True
                             self.error = exc.code
                         self.cache[key] = None
 
-        await asyncio.gather(*(fetch(key) for key in {self.keys[i] for i in ids} if key))
+        async with network.pool():
+            await asyncio.gather(*(fetch(key) for key in {self.keys[i] for i in ids} if key))
 
     def covers(self, ids):
         if not isinstance(ids, list) or len(ids) > 16:
