@@ -10,6 +10,7 @@ from typing import Any, ParamSpec
 from . import __version__, asr, covers, diagnostics, mcp_access
 from .auth import Session
 from .contracts import ReadingApi, SuiError
+from .cover_links import CoverLinks
 from .cursors import PrivateCursors
 from .media import check_resolver
 from .network import Api, Network
@@ -204,10 +205,12 @@ async def danmaku(url: str, **filters) -> Result:
 
 
 @public
-async def video_covers(bvids: list[str], links: covers.CoverLinks) -> Result:
+async def video_covers(bvids: list[str], links: CoverLinks) -> Result:
     _grant("media")
     diagnostics.stage("covers")
-    return await covers.render(Network(), bvids, links)
+    api = Api(Network())
+    async with api.pool():
+        return await covers.render(api, bvids, links)
 
 
 @public

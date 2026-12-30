@@ -1,72 +1,23 @@
-"""Public cover references and bounded, in-memory contact sheets."""
+"""Decode static cover images and render in-memory contact sheets."""
 
 import asyncio
 import re
-from collections import OrderedDict
 from io import BytesIO
-from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from .contracts import SuiError
+from .contracts import ReadingApi, SuiError
+from .cover_links import CoverLinks, cover_key
 
 _BVID = re.compile(r"BV[A-Za-z0-9]{10}")
-_FILE = r"[a-fA-F0-9]{32,64}\.(?:jpe?g|png|webp)"
-_ARCHIVE = re.compile(rf"(?:https?:)?//(i[012])\.hdslb\.com/bfs/archive/({_FILE})")
-_KEY = re.compile(rf"i[012]/{_FILE}")
 
 
-def cover_key(value: object) -> str | None:
-    match = _ARCHIVE.fullmatch(value) if isinstance(value, str) else None
-    return "/".join(match.groups()) if match else None
-
-
-def _address(key: str) -> str:
-    server, name = key.split("/")
-    return f"https://{server}.hdslb.com/bfs/archive/{name}"
-
-
-def cover_url(value: object) -> str | None:
-    key = cover_key(value)
-    return _address(key) if key else None
-
-
-class CoverLinks:
-    """Short-lived public CDN hints per stdio server. No titles, account IDs or image data."""
-
-    def __init__(self):
-        self._recent: OrderedDict[str, tuple[float, str]] = OrderedDict()
-
-    def remember(self, result: dict) -> dict:
-        for item in result.get("items", [result]):
-            bv = item.get("bvid")
-            url = item.get("cover_url")
-            if bv and url:
-                self._recent[bv] = (monotonic(), url)
-                self._recent.move_to_end(bv)
-                if len(self._recent) > 128:
-                    self._recent.popitem(last=False)
-        return result
-
-    def get(self, bv: str) -> str | None:
-        hit = self._recent.get(bv)
-        return hit[1] if hit and monotonic() - hit[0] < 300 else None
-
-
-async def fetch_image(network, key, *, large=False):
-    """Only a static Bilibili archive key can select the anonymous image request."""
-    if not isinstance(key, str) or not _KEY.fullmatch(key):
+async def fetch_image(api: ReadingApi, key: str | None, *, large: bool = False):
+    if not key:
         return None
-    suffix = "@960w.webp" if large else "@320w_180h_1c.webp"
-    limit = 1024 * 1024 if large else 256 * 1024
-    async with network._open("GET", _address(key) + suffix, timeout=7) as response:
-        if response.status_code != 200:
-            return None
-        body = bytearray()
-        async for chunk in response.aiter_bytes(chunk_size=16384):
-            body.extend(chunk)
-            if len(body) > limit:
-                return None
+    body = await api.cover(key, large=large)
+    if not body:
+        return None
     try:
         pic = Image.open(BytesIO(body), formats=["WEBP", "JPEG", "PNG"])
         if max(pic.size) > (1600 if large else 640) or getattr(pic, "is_animated", False):
@@ -100,7 +51,7 @@ def _sheet(items, photos):
     return sheet
 
 
-async def render(network, bvids: list[str], links: CoverLinks) -> dict:
+async def render(api: ReadingApi, bvids: list[str], links: CoverLinks) -> dict:
     if not 1 <= len(bvids) <= 9 or not all(_BVID.fullmatch(bv) for bv in bvids):
         raise SuiError("INVALID_REQUEST")
     single = len(bvids) == 1
@@ -114,12 +65,12 @@ async def render(network, bvids: list[str], links: CoverLinks) -> dict:
         async with limit:
             try:
                 if not row["cover_url"] and not throttled.is_set():
-                    detail = await network.video(bv)
+                    detail = links.remember(await api.detail(bv))
                     row["cover_url"] = detail.get("cover_url")
                 if throttled.is_set():
                     row["status"] = "RATE_LIMITED"
                     return
-                fetched = await fetch_image(network, cover_key(row["cover_url"]), large=single)
+                fetched = await fetch_image(api, cover_key(row["cover_url"]), large=single)
                 if fetched is not None:
                     pic, _ = fetched
                     with pic:
@@ -130,8 +81,7 @@ async def render(network, bvids: list[str], links: CoverLinks) -> dict:
                 if exc.code == "RATE_LIMITED":
                     throttled.set()
 
-    async with network.pool():
-        await asyncio.gather(*(load(bv) for bv in dict.fromkeys(bvids)))
+    await asyncio.gather(*(load(bv) for bv in dict.fromkeys(bvids)))
     items = [dict(index=i, **records[bv]) for i, bv in enumerate(bvids, start=1)]
     result = {"mode": "single" if single else "grid", "items": items}
     if photos:

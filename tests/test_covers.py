@@ -2,13 +2,17 @@
 
 import base64
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from mcp.types import CallToolResult
 
 from suibili import app, mcp_access, server
-from suibili.network import Network
+from suibili.contracts import ReadingApi
+from suibili.cover_links import CoverLinks
+from suibili.covers import render
+from suibili.network import Api, Network
 
 BV = [f"BV{i:010}" for i in range(1, 11)]
 URL = "https://i0.hdslb.com/bfs/archive/"
@@ -93,6 +97,45 @@ async def test_single_cover_is_larger_and_uses_prior_link(service):
         {"index": 1, "bvid": BV[0], "cover_url": url(1), "status": "ok"}
     ]
     assert picture(reply).size == (960, 540)
+
+
+async def test_repeated_image_reads_do_not_renew_metadata(service, monkeypatch):
+    mcp, calls = service
+    for now in (0, 240, 301):
+        monkeypatch.setattr("suibili.cover_links.monotonic", lambda now=now: now)
+        reply = await covers(mcp, BV[:2])
+        assert reply.structuredContent["items"][0]["status"] == "ok"
+    # Expiry is measured from metadata, regardless of successful or failed image reads.
+    assert [r.url.params["bvid"] for r in calls if r.url.host == "api.bilibili.com"] == BV[:2] * 2
+
+
+def test_explicitly_missing_link_invalidates_cached_url():
+    links = CoverLinks()
+    links.remember({"bvid": BV[0], "cover_url": url(1)})
+    links.remember({"items": [{"bvid": BV[0], "cover_url": None}]})
+    assert links.get(BV[0]) is None
+
+
+async def test_render_only_needs_reading_api_and_fetches_duplicate_once():
+    api = AsyncMock(spec=ReadingApi)
+    api.detail.return_value = {"bvid": BV[0], "cover_url": url(1)}
+    api.cover.return_value = jpeg("red")
+    result = await render(api, [BV[0], BV[0]], CoverLinks())
+    api.detail.assert_awaited_once_with(BV[0])
+    api.cover.assert_awaited_once_with("i0/" + f"{1:040d}.jpg", large=False)
+    assert [item["index"] for item in result["items"]] == [1, 2]
+    assert all(item["status"] == "ok" for item in result["items"])
+
+
+async def test_static_cover_port_is_anonymous_even_for_an_authenticated_api():
+    def handle(request):
+        assert "cookie" not in request.headers
+        assert str(request.url) == url(1) + "@960w.webp"
+        return httpx.Response(200, content=b"ok")
+
+    api = Api(Network(transport=httpx.MockTransport(handle)), {"SESSDATA": "mock"})
+    assert await api.cover(url(1), large=True) is None
+    assert await api.cover("i0/" + f"{1:040d}.jpg", large=True) == b"ok"
 
 
 async def test_contact_sheet_preserves_failed_slots_and_mapping(service):

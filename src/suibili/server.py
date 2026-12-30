@@ -9,7 +9,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 from . import app, diagnostics, guide, mcp_access
-from .covers import CoverLinks
+from .cover_links import CoverLinks
 
 
 def make_server() -> FastMCP:
@@ -143,7 +143,6 @@ def make_server() -> FastMCP:
         with diagnostics.mcp_call():
             result = await app.video_covers(bvids, links)
             jpeg = result.pop("jpeg", None)
-            links.remember(result)
             content = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False))]
             if jpeg:
                 content.append(

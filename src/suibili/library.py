@@ -3,7 +3,7 @@
 import re
 
 from .contracts import ReadingApi, SuiError
-from .covers import cover_key, cover_url
+from .cover_links import cover_key, cover_url
 
 _BVID = re.compile(r"BV[A-Za-z0-9]{10}")
 _HISTORY_BUSINESS = {"archive", "pgc", "cheese"}

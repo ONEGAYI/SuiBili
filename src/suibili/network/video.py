@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from suibili import diagnostics
 from suibili.contracts import SuiError
-from suibili.covers import cover_key, cover_url
+from suibili.cover_links import cover_key, cover_url
 
 _BVID = r"BV[A-Za-z0-9]{10}"
 _ID = re.compile(rf"{_BVID}|av[1-9][0-9]{{0,18}}")

@@ -11,7 +11,7 @@ from PIL import Image
 
 from suibili.contracts import SuiError
 from suibili.covers import fetch_image
-from suibili.network import Network
+from suibili.network import Api, Network
 
 
 def duration(seconds):
@@ -23,7 +23,7 @@ def duration(seconds):
 
 
 async def thumbnail(network, key):
-    fetched = await fetch_image(network, key)
+    fetched = await fetch_image(Api(network), key)
     if fetched is None:
         return None
     pic, body = fetched

@@ -4,7 +4,7 @@ import html
 import re
 
 from suibili.contracts import ReadingApi, SuiError
-from suibili.covers import cover_url
+from suibili.cover_links import cover_url
 
 from .pages import PAGE_SIZE, Page, natural, require, rows, text
 
