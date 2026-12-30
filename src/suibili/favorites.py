@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import app, diagnostics
 from .auth.storage import Store
 from .contracts import SuiError
-from .library import cover_key, invalid_candidate
+from .library import cover_key, folder_visibility, invalid_candidate
 from .network import Api, Network
 from .network.favorites import write
 
@@ -192,7 +192,7 @@ def folder_records(raw, mid, wanted):
             continue
         require(type(row.get("mid")) is int and row["mid"] == mid and folder not in records)
         require(isinstance(row.get("title"), str) and row["title"].strip())
-        require(type(row.get("attr")) is int and row["attr"] >= 0)
+        require(folder_visibility(row.get("attr")) is not None)
         records[folder] = row
     require(records.keys() == wanted)
     return records
@@ -309,7 +309,8 @@ class Checked:
         def describe(fid):
             if fid is not None:
                 title, attr, _ = self.folders[fid]
-                return {"name": title, "visibility": "私密" if attr & 1 else "公开", "id": str(fid)}
+                label = {"private": "私密", "public": "公开"}[folder_visibility(attr)]
+                return {"name": title, "visibility": label, "id": str(fid)}
 
         return dict(
             bvid=self.change.bvid,

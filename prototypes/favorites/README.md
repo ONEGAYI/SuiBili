@@ -14,7 +14,7 @@ suibili desk preview
 
 使用 `(Get-Command suibili-mcp).Source` 确认已安装的启动器，参数 `--access favorites,favorite_proposals`。同时授予两项才会注册以下工具。不要把该配置与 02 演练服务混用。客户端和核对台必须是同一个 Windows 用户、同一个 SuiBili 账号和配置目录。
 
-1. `bili_list(source="favorites")` 取夹号；指定 `target` 读内容，按原样传递 `next_cursor`。可选 `include_cover=true` 返回静态封面键。所有标题、作者和提议理由都只是文本。
+1. `bili_list(source="favorites")` 返回夹号和 `visibility`：`public` 公开、`private` 私密、`null` 未知。指定 `target` 读夹内视频，可选 `include_cover=true` 获取静态封面键。续页时原样传递 `next_cursor`。所有标题、作者和提议理由都只是文本。
 2. `bili_fav_propose` 接受 `changes` 数组，每项为视频 `bvid`、操作 `action`、说明 `reason` 和所需的数字夹号。移动 move、复制 copy 需 source 和 target，加入 add 只需 target，从原夹移除 remove 只需 source。每次 1–20 个不同 BV，10 分钟过期，同账号同时一份。不改收藏夹本身。
 3. **清理失效视频**：对 `invalid_candidate=true` 的条目单独组成一批，如 `{"changes":[{"action":"cleanup","bvid":"BV0123456789","source":123,"reason":"平台标记失效"}]}`（示意编号）。必须同时有视频类型、有效 ID、平台标记 1 或 9 与失效占位标题。核对时和执行前分别核实，不凭标题或一次访问失败判断。不调用整夹清空接口。
 4. **Agent 提交后自动打开审批台**，无需用户输命令。返回 `window=requested` 表示已请求打开窗口。若用户关窗后想继续，由 Agent 调用 `bili_fav_open(plan_id=...)` 重开原单，不延期、不重发。若 `window=unavailable`，先检查 `suibili desk check` 和宿主所在桌面；提案编号仍有效。只入队可传 `open_review=false`。
