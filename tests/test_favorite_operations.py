@@ -65,13 +65,18 @@ class Fake:
             "uploader": "实际作者",
         }
 
-    async def post(self, mid, aids, source, target):
+    async def post(self, mid, aids, source, target, *, move=False):
         assert mid == 20
         (aid,) = aids
         folder, add = target or source, target is not None
-        self.posts.append((aid, folder, add))
+        self.posts.append((aid, source, target, move))
         if self.uncertain:
             raise SuiError("NETWORK_TIMEOUT")
+        if move:
+            if not self.lost:
+                self.ids.remove(source)
+                self.ids.add(target)
+            return
         (self.ids.add if add else self.ids.discard)(folder)
 
     @contextmanager
@@ -147,11 +152,11 @@ async def test_default_and_declined_are_closed(box):
 @pytest.mark.parametrize(
     ("action", "expected"),
     [
-        ("move", [(100, 22, True), (100, 11, False)]),
-        ("copy", [(100, 22, True)]),
-        ("remove", [(100, 11, False)]),
-        ("cleanup", [(100, 11, False)]),
-        ("add", [(100, 22, True)]),
+        ("move", [(100, 11, 22, True)]),
+        ("copy", [(100, 11, 22, False)]),
+        ("remove", [(100, 11, None, False)]),
+        ("cleanup", [(100, 11, None, False)]),
+        ("add", [(100, None, 22, False)]),
     ],
 )
 async def test_verify_then_write_and_no_replay(box, action, expected):
@@ -201,7 +206,7 @@ async def test_unconfirmed_destination_does_not_remove_source(box):
     await view.open()
     fake.lost = True
     await view.execute([0])
-    assert fake.posts == [(100, 22, True)] and 11 in fake.ids
+    assert fake.posts == [(100, 11, 22, True)] and 11 in fake.ids
     assert box.status(key)["status"] == "uncertain"
 
 
@@ -335,7 +340,7 @@ async def test_interactive_desk_is_bound_and_consent_is_one_shot(box):
     assert state["interactive"] and not state["enabled"] and not fake.posts
     assert (await view.execute([0]))["status"] == "pending" and not fake.posts
     assert (await view.execute([0]))["status"] == "applied"
-    assert fake.posts == [(100, 22, True), (100, 11, False)] and not view.enabled
+    assert fake.posts == [(100, 11, 22, True)] and not view.enabled
 
 
 async def test_pool_lifetime_and_cookie_isolation(monkeypatch):

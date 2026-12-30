@@ -9,10 +9,13 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from suibili import app, favorites
+from suibili import app, diagnostics, favorites
 from suibili.auth.storage import Store
+from suibili.contracts import SuiError
 from suibili.favorites import Change, Inbox
 from suibili.network import Network
+from suibili.network.api import _data
+from suibili.network.favorites import write
 
 SPACE = "account-" + "b" * 32
 COVER = "a" * 32 + ".jpg"
@@ -26,6 +29,9 @@ class Library:
         self.delay = 0
         self.peak = self.active = 0
         self.drop = self.timeout = self.incomplete = False
+        self.keep_source = set()
+        self.reply = {"code": 0, "message": "0", "ttl": 1, "data": 0}
+        self.lost_reply = None
         self.renamed = False
         self.invalid = set()
 
@@ -69,16 +75,24 @@ class Library:
                 assert form["platform"] == "web"
                 ids = [int(pair.split(":")[0]) for pair in form["resources"].split(",")]
                 assert all(pair.endswith(":2") for pair in form["resources"].split(","))
-                if op == "copy":
+                if op in {"copy", "move"}:
                     assert form["mid"] == "20" and set(ids) <= set(
                         self.folders[int(form["src_media_id"])]
                     )
                     self.folders[int(form["tar_media_id"])].extend(ids[:-1] if self.drop else ids)
+                    if op == "move" and not self.drop:
+                        for aid in ids:
+                            if aid not in self.keep_source:
+                                self.folders[int(form["src_media_id"])].remove(aid)
                 else:
                     assert op == "batch-del"
                     for aid in ids:
                         self.folders[int(form["media_id"])].remove(aid)
-            data = None
+            if self.lost_reply == "timeout":
+                raise httpx.ReadTimeout("after commit")
+            if self.lost_reply == "malformed":
+                return httpx.Response(200, content=b"not json")
+            return httpx.Response(200, json=self.reply)
         elif op == "nav":
             data = dict(isLogin=True, mid=20)
         elif op == "view":
@@ -176,10 +190,159 @@ async def test_twenty_moves(library):
     assert result["results"] == ["applied"] * 20
     assert library.folders == {11: [], 12: [], 22: [130, *range(100, 120)]}
     assert [row["title"] for row in state["rows"]] == [f"Video {i}" for i in range(100, 120)]
-    assert reads <= 8 and execution <= 25 and 1 < library.peak <= 6
-    assert [op for op, _ in library.posts] == ["copy", "batch-del"] * 2
+    assert reads <= 8 and execution <= 15 and 1 < library.peak <= 6
+    assert [op for op, _ in library.posts] == ["move", "move"]
     assert view.checked[0].cover_key == "i1/" + COVER and view.checked[0].duration == 125
     assert "hdslb" not in str(state)
+
+
+@pytest.mark.parametrize("count", [1, 14])
+async def test_native_move_one_request_per_route_even_for_one_selection(library, count):
+    view = await library.reviewer(14)
+    await view.open()
+    result = await view.execute(list(range(count)))
+    assert result["status"] == "applied"
+    assert result["results"] == ["applied"] * count + ["skipped"] * (14 - count)
+    assert library.posts == [
+        (
+            "move",
+            dict(
+                resources=",".join(f"{aid}:2" for aid in range(100, 100 + count)),
+                src_media_id="11",
+                tar_media_id="22",
+                mid="20",
+                platform="web",
+            ),
+        )
+    ]
+    assert library.folders[11] == list(range(100 + count, 115))
+    assert library.folders[22] == [130, *range(100, 100 + count)]
+
+
+@pytest.mark.parametrize("payload", [0, None, {}, [], [1, 2], "ok"])
+async def test_batch_ack_payload_is_not_a_read_object(library, payload):
+    library.reply["data"] = payload
+    view = await library.reviewer(14, "remove")
+    await view.open()
+    receipt = await view.execute(list(range(14)))
+    assert receipt["status"] == "applied" and "error" not in receipt
+    assert receipt["results"] == ["applied"] * 14
+    assert [op for op, _ in library.posts] == ["batch-del"]
+    assert library.folders[11] == [114]
+
+
+@pytest.mark.parametrize("lost", ["timeout", "malformed"])
+async def test_lost_reply_reconciles_committed_group_without_replaying(library, lost):
+    library.lost_reply = lost
+    view = await library.reviewer(4)
+    await view.open()
+    receipt = await view.execute([0, 1, 2, 3])
+    assert receipt["status"] == "applied" and receipt["results"] == ["applied"] * 4
+    assert len(library.posts) == 1 and library.posts[0][0] == "move"
+    assert view.inbox.status(receipt["id"]) == receipt
+
+
+async def test_both_folders_is_copy_not_success_and_never_auto_delete(library):
+    library.keep_source.add(102)
+    view = await library.reviewer()
+    await view.open()
+    receipt = await view.execute([0, 1, 2, 3, 16])
+    assert receipt["status"] == "partial"
+    assert receipt["results"][:4] == ["applied", "applied", "copied", "applied"]
+    assert receipt["results"][16] == "not_sent"
+    assert library.folders[11][0] == 102 and 102 in library.folders[22]
+    assert [op for op, _ in library.posts] == ["move"]
+
+
+@pytest.mark.parametrize("index", ["stale", "malformed"])
+async def test_only_readbacks_recover_from_invalid_or_lagging_folder_index(library, index):
+    original = library.respond
+
+    async def respond(req):
+        if library.posts and req.url.path.endswith("/ids") and req.url.params["media_id"] == "22":
+            # One stale entry with a coincidentally correct directory count.
+            rows = [library.video(i) for i in (130, 100, 101, 102, 999)]
+            return httpx.Response(200, json={"code": 0, "data": rows if index == "stale" else 0})
+        return await original(req)
+
+    library.respond = respond
+    view = await library.reviewer(4)
+    await view.open()
+    receipt = await view.execute([0, 1, 2, 3])
+    assert receipt["status"] == "applied" and receipt["results"] == ["applied"] * 4
+    assert len(library.posts) == 1 and library.posts[0][0] == "move"
+
+
+async def test_readback_error_does_not_discard_other_verified_results(library):
+    original = library.respond
+
+    async def respond(req):
+        if library.posts and req.url.params.get("rid") == "101":
+            return httpx.Response(200, json={"code": 0, "data": 0})
+        return await original(req)
+
+    library.respond = respond
+    view = await library.reviewer(3)
+    await view.open()
+    receipt = await view.execute([0, 1, 2])
+    assert receipt["status"] == "uncertain" and receipt["error"] == "BAD_RESPONSE"
+    assert receipt["results"] == ["applied", "uncertain", "applied"] and len(library.posts) == 1
+
+
+async def test_cleanup_ten_from_two_folders_preserves_every_other_video(library):
+    library.folders[12].append(120)
+    library.invalid = {*range(100, 104), *range(115, 121)}
+    changes = [
+        Change(
+            bvid=library.video(a)["bvid"],
+            source=11 if a < 115 else 12,
+            action="cleanup",
+            reason="平台标记失效",
+        )
+        for a in sorted(library.invalid)
+    ]
+    Inbox(app.home(), SPACE).submit(changes)
+    view = await favorites.local_reviewer(True, lambda items: True)
+    await view.open()
+    receipt = await view.execute(list(range(10)))
+    assert receipt["status"] == "applied" and receipt["results"] == ["applied"] * 10
+    assert library.folders == {11: list(range(104, 115)), 12: [], 22: [130]}
+    assert [op for op, _ in library.posts] == ["batch-del", "batch-del"]
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        (-101, "SESSION_EXPIRED"),
+        (-412, "RATE_LIMITED"),
+        (-403, "ACCESS_DENIED"),
+        (-400, "BAD_RESPONSE"),
+        (False, "BAD_RESPONSE"),
+        ("0", "BAD_RESPONSE"),
+    ],
+)
+async def test_mutations_validate_envelope_and_readers_still_require_objects(code, error):
+    calls = []
+
+    def reply(req):
+        calls.append(req.url.path)
+        return httpx.Response(200, json={"code": code, "data": 0})
+
+    net = Network(transport=httpx.MockTransport(reply))
+
+    async def move():
+        await write(
+            net, {"SESSDATA": "fake", "bili_jct": "mock"}, 20, [100, 101], 11, 22, move=True
+        )
+
+    with diagnostics.mcp_call(), pytest.raises(SuiError, match="ACCESS_DENIED"):
+        await move()
+    assert not calls
+    with pytest.raises(SuiError, match=error):
+        await move()
+    assert calls == ["/x/v3/fav/resource/move"]
+    with pytest.raises(SuiError, match="BAD_RESPONSE"):
+        _data(b'{"code":0,"data":0}')
 
 
 @pytest.mark.parametrize("mode", ["drop", "timeout", "renamed", "incomplete"])

@@ -96,7 +96,7 @@ def test_local_only_approval(tmp_path, monkeypatch):
                 csrf=["fake-csrf"],
             )
             calls.extend(["100", "102"])
-            result = {}
+            result = 0
         elif req.url.path.endswith("/nav"):
             result = {"mid": 20, "isLogin": True}
         elif req.url.path.endswith("/list-all"):

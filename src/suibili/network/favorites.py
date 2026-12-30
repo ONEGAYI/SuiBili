@@ -4,7 +4,7 @@ from suibili import diagnostics
 from suibili.contracts import SuiError
 
 from . import Network, _cookie_header
-from .api import _data
+from .api import _envelope
 
 
 async def _post(network: Network, cookies: dict[str, str], operation: str, fields: dict) -> None:
@@ -16,7 +16,9 @@ async def _post(network: Network, cookies: dict[str, str], operation: str, field
         data={**fields, "csrf": cookies["bili_jct"]},
         headers=_cookie_header(("SESSDATA", "bili_jct"), cookies),
     )
-    _data(response.content, sent_ticket=True)
+    # Batch acknowledgements commonly carry data=0. Only the envelope is relevant;
+    # the reviewer reads the actual memberships to determine each video's outcome.
+    _envelope(response.content, sent_ticket=True)
 
 
 async def deal(network: Network, cookies: dict[str, str], aid: int, folder: int, add: bool) -> None:
@@ -30,14 +32,18 @@ async def deal(network: Network, cookies: dict[str, str], aid: int, folder: int,
     await _post(network, cookies, "deal", data)
 
 
-async def write(network, cookies, mid, aids, source, target):
+async def write(network, cookies, mid, aids, source, target, *, move=False):
     """One POST per group. Never use whole-folder clean or silently replay a batch."""
     ids = [mid, *aids, *(v for v in (source, target) if v is not None)]
     if source == target or not all(type(v) is int and 0 < v < 2**63 for v in ids):
         raise SuiError("INVALID_REQUEST")
-    if len(aids) == 1:
+    if type(move) is not bool or (move and (source is None or target is None)):
+        raise SuiError("INVALID_REQUEST")
+    if not 1 <= len(aids) <= 20 or len(set(aids)) != len(aids):
+        raise SuiError("INVALID_REQUEST")
+    if len(aids) == 1 and not move:
         return await deal(network, cookies, aids[0], target or source, target is not None)
-    if not source or not 2 <= len(aids) <= 20 or len(set(aids)) != len(aids):
+    if source is None:
         raise SuiError("INVALID_REQUEST")
     fields = {"platform": "web", "resources": ",".join(f"{v}:2" for v in aids)}
     if target is None:
@@ -46,6 +52,6 @@ async def write(network, cookies, mid, aids, source, target):
         await _post(
             network,
             cookies,
-            "copy",
+            "move" if move else "copy",
             dict(fields, mid=str(mid), src_media_id=str(source), tar_media_id=str(target)),
         )

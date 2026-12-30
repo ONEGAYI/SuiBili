@@ -176,7 +176,7 @@ Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili de
 - `invalid_candidate=true` 的视频可另组一批 cleanup，只需 source。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
 - 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)`，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
 - 看封面、标题和去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。点「确认执行」后，系统窗口只为本批勾选项请求一次写入许可。取消可继续改选，关窗不会批准。开始菜单「04 真实提案核对（禁写）」仍只供查看和拒绝。
-- 移动先加到目标夹、回读核实，才从源夹移除。若结果是 partial、uncertain 或 copied，请先在 B 站核对。删除不保证能恢复。
+- 移动直接调用 B 站原生移动接口。回读时只有目标夹已有、原夹已无才算移动成功。两边都有会显示「仅完成复制」（copied）。若结果是 partial 或 uncertain，请先核对两边的收藏，不要重复提交。移除不保证能恢复。
 
 ## account · 从观看位置接着读
 
