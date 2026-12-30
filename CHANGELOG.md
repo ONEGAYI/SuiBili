@@ -4,18 +4,37 @@
 
 ## Unreleased - 开发中
 
+## [0.7.0] - 2026-12-30
+
+现在可以让 AI 帮你整理 B 站收藏。助手提交建议后，Windows 会打开本机审批台，你看封面和去向，勾选要执行的视频，整批只需确认一次。
+
 ### 新增
 
-- Windows 安装包带有收藏审批台和开始菜单入口，可查真实封面、筛选失效候选，支持拖选、框选、反选与批量核对。按仓库地址安装时可直接使用内置界面。
-- 授予 `favorites,favorite_proposals` 后，Agent 提交提案会自动打开本机审批台，也可按编号重开。用户看封面和去向、勾选后一次确认，仅执行本次选中的视频。
-- 收藏核对共用同一收藏夹的索引和视频页，同路径的移动、复制、移除和失效清理改为批量处理，结果页保留缩略图和逐项回执。
-- 当客户端不传环境变量时，可用 `suibili-mcp --access favorites,asr` 或 `suibili mcp --access favorites,asr` 指定权限。显式参数优先，不与原环境变量合并。
-- `bili_doctor` 新增 `mcp_access`，无需读取个人数据就能确认当前服务实际获得的权限。
+**收藏审批台随安装包提供**（[Windows 与 MCP #8](https://github.com/ONEGAYI/SuiBili/pull/8)）
+
+- 从开始菜单预览收藏，按标题或 UP 主搜索，也可以单独筛选平台标记的失效视频。
+- 可以加入、复制、移动或移除视频，也可单独提交一批失效视频进行清理。每批最多 20 条，可拖选、框选、反选或按 Ctrl+A 全选。
+- 本机 stdio 服务同时获得 `favorites,favorite_proposals` 权限后，助手可以提交提案和查询结果。输入 `suibili help favorites` 查看用法。
+
+**按客户端配置权限**（[CLI 与 MCP #6](https://github.com/ONEGAYI/SuiBili/pull/6)）
+
+- 客户端不传环境变量时，可用 `suibili-mcp --access favorites,asr` 指定权限。显式参数优先，不与环境变量合并。
+- 调用 `bili_doctor`，从 `mcp_access` 查看当前服务的实际权限，无需试读个人数据。
+
+### 改进
+
+**批量整理，先看清单再加载封面**（[审批台与批量处理 1ff5259](https://github.com/ONEGAYI/SuiBili/commit/1ff525903ecc6145c931b8275434079128685e19)）
+
+- 如果关掉了审批台，让助手按编号重开原提案即可，不必重新提交。
+- 同一收藏夹的视频共用索引和列表页。相同来源、去向和操作的视频分组处理，移动时先确认目标夹已有视频，再从原夹移除。
+- 封面加载期间就能勾选。结果页保留封面和时长，逐条显示已核实、跳过或待核实的状态。
 
 ### 修复
 
-- 修复部分视频遇到 CDN 重定向时无法截图、取音频、剪短片或生成图文笔记的问题。仅跟随合规的同路径跳转；遇到站外调度时，可使用播放接口提供的同轨可信备址，不访问站外目标。
-- 在 Windows 上，即使 MCP 客户端没有传入用户主目录变量，SuiBili 也能通过系统找到原来的 `~/.suibili` 目录。解决了帮助可用、自检和视频读取却返回 `INTERNAL_ERROR` 的问题。
+- 修复部分视频在 CDN 重定向后无法截图、取音频、剪短片或生成图文笔记的问题。遇到站外调度时可改用同一轨道的可信备用地址。（[媒体读取 #7](https://github.com/ONEGAYI/SuiBili/pull/7)）
+- Windows 客户端未传入主目录变量时也能找到原来的 `~/.suibili`，解决了帮助可用、自检和视频读取却返回 `INTERNAL_ERROR` 的问题。（[主目录定位 #5](https://github.com/ONEGAYI/SuiBili/pull/5)）
+
+> **Windows 升级**：先关闭审批台、暂停各客户端的 SuiBili 服务。升级后运行 `suibili desk check` 和 `suibili desk shortcuts`，再重载服务。写入默认关闭，只有你在系统窗口确认的本批勾选项才会执行。
 
 ## [0.6.1] - 2026-12-28
 
@@ -38,4 +57,5 @@
 > **安装范围**：截图需要另装 FFmpeg，语音识别模型不随包下载。账号登录及本机画面识字需要 Windows。
 
 <!-- 变更链接 -->
+[0.7.0]: https://github.com/ONEGAYI/SuiBili/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/ONEGAYI/SuiBili/commits/v0.6.1

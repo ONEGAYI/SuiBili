@@ -9,7 +9,7 @@
 - Windows 桌面完整版：推荐 64 位 Python 3.13、[uv](https://docs.astral.sh/uv/getting-started/installation/)、Git 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。uv 可按需获取 Python。无权安装缺少的前置软件时先说明缺哪一项。其他系统只装 CLI/MCP，不承诺桌面和登录功能。
 - 先看 `uv tool list --show-paths` 和 `Get-Command suibili,suibili-mcp -All`，记录原始来源、Python 路径与注册方式。首次找不到命令很正常。
 - **Windows 升级前先停用相关服务**。保留原安装来源用于回退，请用户关闭审批台并停止各宿主的 SuiBili 服务，用 `Get-Process suibili,suibili-mcp -ErrorAction SilentlyContinue` 检查是否仍有占用；使用 Python 模块启动的实例还要在对应宿主确认。若仍在用，暂缓重装，不要杀客户端或删除登录目录。uv 可能先移除部分旧文件，再因启动器被锁而报错，不能靠重试解决占用。
-- **不要从旧 Release 猜版本**。已发布的 v0.6.1 不含审批台。安装当前仓库用下面的 Git 地址；指定提交时把 `main` 换成核实过的提交号。仓库已克隆时也可在根目录将 Git 地址换成 `.`，不是 `reference/` 或 `prototypes/`。不要用 editable 安装。
+- **确认安装来源**。从 v0.7.0 起，[正式版 wheel](https://github.com/ONEGAYI/SuiBili/releases/latest) 已包含 Windows 审批台。要装仓库当前版则用下面的 Git 地址；指定提交时把 `main` 换成核实过的提交号。仓库已克隆时也可在根目录将 Git 地址换成 `.`，不是 `reference/` 或 `prototypes/`。不要用 editable 安装。
 
 ```powershell
 uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"

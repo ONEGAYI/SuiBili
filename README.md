@@ -74,10 +74,17 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 | 读本人历史、使用账号字幕 | Windows 本机登录，手机上的哔哩哔哩 App |
 | 截图和识别画面文字 | PATH 中的 FFmpeg；识字需 Windows 中文 OCR |
 
-**第一步 · 安装**。要用收藏审批台，请在 Windows 上准备 Git、uv 和 WebView2，直接安装仓库当前版。界面随 Python 包安装，不必另装 Node.js。
+**第一步 · 安装**。准备好 Python 3.11 或更高版本和 uv，直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包。Windows 收藏审批台已随包提供，需要 WebView2，无需 Node.js。
 
 ```powershell
-uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"
+uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.7.0/suibili-0.7.0-py3-none-any.whl
+suibili --version
+suibili doctor
+```
+
+Windows 用户再运行以下命令检查审批台、创建开始菜单入口：
+
+```powershell
 suibili desk check
 suibili desk shortcuts
 ```
@@ -85,14 +92,12 @@ suibili desk shortcuts
 开始菜单的 SuiBili 里可选「体验收藏整理」「真实收藏（只读）」或「真实提案核对（禁写）」。查看 `suibili help favorites` 了解接入方法。升级、回退和宿主验证见 [INSTALL.md](INSTALL.md)。
 
 <details>
-<summary>仅需要已发布的阅读工具？安装 Release（v0.6.1 不含审批台）</summary>
+<summary>需要安装仓库 main 分支？</summary>
 
-也可以直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包。两种来源选一种，不要用旧 Release 覆盖仓库当前版。
+已安装 Git 时也可用下面的命令替代上面的安装命令。升级前先关闭审批台并暂停各客户端的 SuiBili 服务。
 
 ```powershell
-uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.6.1/suibili-0.6.1-py3-none-any.whl
-suibili --version
-suibili doctor
+uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"
 ```
 
 </details>

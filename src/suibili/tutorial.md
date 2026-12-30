@@ -142,7 +142,7 @@ suibili note $url --duration-ms 180000 `
 
 ## install · 安装、更新与检查
 
-需要 Windows 收藏审批台时，优先按[仓库安装清单](https://github.com/ONEGAYI/SuiBili/blob/main/INSTALL.md)安装当前版。v0.6.1 的历史 Release 不含此功能，单看版本号无法区分。可运行 `suibili desk check` 做不弹窗的本地自检。
+从 v0.7.0 起，Windows 收藏审批台随正式版安装。需要从仓库安装或接入多个客户端时，见[安装清单](https://github.com/ONEGAYI/SuiBili/blob/main/INSTALL.md)。
 
 推荐 Windows、Python 3.11 或更高版本和 uv。在 [GitHub Releases](https://github.com/ONEGAYI/SuiBili/releases/latest) 的附件里复制 `.whl` 文件的链接。下面的命令会让你粘贴链接，uv 会在独立环境中安装 CLI、MCP 和 Python 依赖。无需下载源码或浏览器插件。
 
@@ -153,7 +153,7 @@ suibili --version
 suibili doctor
 ```
 
-升级时先关闭正在使用 SuiBili 的 MCP 客户端。重新执行第一行，粘贴新版链接，改用 `uv tool install --reinstall $wheel`。确认版本后再启动客户端。如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。
+升级时先关闭审批台并暂停各客户端的 SuiBili 服务。重新执行第一行，粘贴新版链接，改用 `uv tool install --reinstall $wheel`。Windows 上运行 `suibili desk check` 自检，运行 `suibili desk shortcuts` 创建或更新开始菜单入口，再重载各客户端的服务。如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。
 
 只读文字不需要 FFmpeg。截图、音轨、片段和从视频转写需要本机 PATH 上有 FFmpeg。Windows 通过用户级 DPAPI 保存登录态；没有可用安全存储时使用匿名模式。本机 OCR 依赖 Windows 中文识别能力，不可用仍可看原图。`doctor` 只检查工具与配置，不证明登录有效、模型已就绪。
 
