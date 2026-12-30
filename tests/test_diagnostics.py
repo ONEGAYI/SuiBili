@@ -152,6 +152,64 @@ def test_concurrent_writers_keep_complete_traces(home):
     assert set(Counter(row["request_id"] for row in log).values()) == {2}
 
 
+def test_approval_thumbnail_failure_and_plan_lookup(home, monkeypatch):
+    from suibili.desktop import live
+
+    def limited(req):
+        return httpx.Response(429, headers={"retry-after": "https://PRIVATE.invalid"})
+
+    monkeypatch.setattr(live, "Network", lambda: Network(transport=httpx.MockTransport(limited)))
+    feed = live.Feed()
+    feed.plan_id = "a7b3ce19" + "c" * 24
+    feed.keys["PRIVATE_TITLE"] = "i1/" + "a" * 40 + ".jpg"
+    assert feed.covers(["PRIVATE_TITLE"]) == {"PRIVATE_TITLE": None}
+    assert feed.rate_limited
+    rows = records(home)
+    assert len(rows) == 2
+    row = rows[-1]
+    assert row["operation"] == "review_covers" and row["stage"] == "covers"
+    assert row["code"] == "RATE_LIMITED" and row["http_status"] == 429
+    assert row["endpoint"] == "cover_cdn" and row["retry_after_sec"] is None
+    assert row["writes_started"] == 0 and row["requests"] == {"covers": 1}
+    assert all(s not in str(rows) for s in ("PRIVATE", feed.plan_id, ".jpg", "hdslb"))
+    for prefix, expected in [("a7b3ce19", [row]), ("A7B3CE19", [row]), ("FFBD3210", [])]:
+        log = subprocess.check_output(
+            [sys.executable, "-m", "suibili", "logs", "--plan", prefix, "--level", "error"],
+            timeout=15,
+        )
+        assert json.loads(log) == expected
+
+
+@pytest.mark.parametrize("outcome", ["running", "expired", "uncertain"])
+def test_local_status_query_is_not_a_new_remote_failure(home, outcome):
+    from suibili import diagnostics
+
+    result = {"id": "f" * 32, "status": outcome}
+    if outcome != "running":
+        result["error"] = "EXPIRED"
+    with diagnostics.mcp_call(), diagnostics.operation(home, "proposal_status"):
+        diagnostics.proposal_result(result)
+    row = records(home)[-1]
+    assert row["source"] == "mcp" and row["outcome"] == outcome
+    assert row["level"] == "info" and row["code"] == "OK"
+    assert "endpoint" not in row and "writes_started" not in row
+
+
+def test_approval_local_validation_failure_does_not_blame_last_success(home):
+    from suibili import diagnostics
+    from suibili.contracts import SuiError
+
+    with pytest.raises(SuiError), diagnostics.approval(home, "review_open", "a" * 32):
+        with diagnostics.endpoint("folders"):
+            diagnostics.sending()
+            diagnostics.http_status(200)
+            diagnostics.api_code(0)
+        raise SuiError("INVALID_REQUEST")
+    row = records(home)[-1]
+    assert "endpoint" not in row and row["requests"] == {"folders": 1}
+    assert row["http_status"] is row["api_code"] is None
+
+
 async def test_unexpected_error_text_never_reaches_trace_or_public_result(home, monkeypatch):
     from suibili.contracts import SuiError
 

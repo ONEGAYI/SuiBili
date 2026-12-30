@@ -9,6 +9,7 @@ from threading import Event, Lock, Thread
 
 from PIL import Image
 
+from suibili import app, diagnostics
 from suibili.contracts import SuiError
 from suibili.covers import fetch_image
 from suibili.network import Api, Network
@@ -35,6 +36,7 @@ async def thumbnail(network, key):
 
 class Feed:
     def __init__(self):
+        self.plan_id = None
         self.folders = []
         self.rows = []
         self.keys = {}
@@ -145,7 +147,15 @@ class Feed:
         ids = [i for i in ids if isinstance(i, str) and i in self.keys]
         with self.lock:
             if any(self.keys[i] and self.keys[i] not in self.cache for i in ids):
-                asyncio.run(self._images(ids))
+                if self.plan_id:
+                    with diagnostics.approval(app.home(), "review_covers", self.plan_id) as trace:
+                        asyncio.run(self._images(ids))
+                        if trace.failures:
+                            trace.code = (
+                                "RATE_LIMITED" if self.rate_limited else next(iter(trace.failures))
+                            )
+                else:
+                    asyncio.run(self._images(ids))
             return {i: self.cache.get(self.keys[i]) for i in ids}
 
 

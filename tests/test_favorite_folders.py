@@ -385,7 +385,52 @@ async def test_rate_limit_before_writing_can_manually_reopen_same_plan(catalog):
     )
     assert not view.checked and not catalog.posts
     catalog.fail = None
-    await view.open()
+    assert "error" not in await view.open()
+    assert "error" not in view.inbox.status(view.request_id)
+    assert diagnostics.recent(app.home())[-1]["code"] == "OK"
     receipt = await view.execute([0])
     assert receipt["status"] == "applied" and "error" not in receipt
     assert len(catalog.posts) == 1
+
+
+@pytest.mark.parametrize("operation", ["edit", "del"])
+async def test_folder_write_rate_limit_names_real_route(catalog, operation, monkeypatch):
+    source = catalog.respond
+
+    def throttle(req):
+        if req.method == "POST":
+            assert req.url.path == "/x/v3/fav/folder/" + operation
+            return httpx.Response(429)
+        return source(req)
+
+    monkeypatch.setattr(
+        favorites, "Network", lambda: Network(transport=httpx.MockTransport(throttle))
+    )
+    view = await catalog.reviewer(rename() if operation == "edit" else delete())
+    await view.open()
+    assert (await view.execute([0]))["status"] == "uncertain"
+    trace = diagnostics.recent(app.home(), plan=view.request_id[:8])[-1]
+    assert trace["phase"] == "write" and trace["writes_started"] == 1
+    assert trace["endpoint"] == "/x/v3/fav/folder/" + operation
+    assert trace["code"] == "RATE_LIMITED" and trace["http_status"] == 429
+    assert all(t not in str(trace) for t in ("个人剪辑", "新名称", "hdslb", "原介绍"))
+
+
+async def test_next_rename_recheck_is_not_previous_readback(catalog, monkeypatch):
+    source = catalog.respond
+
+    def limit_second(req):
+        if catalog.posts and req.url.path.endswith("/info") and req.url.params["media_id"] == "33":
+            return httpx.Response(412)
+        return source(req)
+
+    monkeypatch.setattr(
+        favorites, "Network", lambda: Network(transport=httpx.MockTransport(limit_second))
+    )
+    view = await catalog.reviewer(rename(), rename(33, "下一项"))
+    await view.open()
+    receipt = await view.execute([0, 1])
+    assert receipt["results"] == ["applied", "not_sent"]
+    trace = diagnostics.recent(app.home(), plan=view.request_id[:8])[-1]
+    assert trace["writes_started"] == 1 and trace["phase"] == "recheck"
+    assert trace["endpoint"] == "/x/v3/fav/folder/info" and trace["http_status"] == 412

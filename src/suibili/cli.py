@@ -233,6 +233,7 @@ def main() -> int:
     logs = actions.add_parser("logs", help="查看最近 7 天的本地诊断事件")
     logs.add_argument("--level", choices=["info", "error"], help="按级别过滤")
     logs.add_argument("--request-id", help="跟踪同一次调用")
+    logs.add_argument("--plan", help="按审批台显示的 8 位提案编号筛选")
     logs.add_argument("--limit", type=int, default=30, help="最后几条记录（1–500）")
     status = actions.add_parser("status", help="读取登录状态")
     status.add_argument("--verify", action="store_true", help="向 B 站核验当前登录态")
@@ -256,7 +257,11 @@ def main() -> int:
             logs.error("--limit 必须为 1 到 500")
         try:
             rows = diagnostics.recent(
-                app.home(), level=args.level, limit=args.limit, request_id=args.request_id
+                app.home(),
+                level=args.level,
+                limit=args.limit,
+                request_id=args.request_id,
+                plan=args.plan,
             )
         except SuiError as exc:
             print(json.dumps({"error": exc.code}), file=sys.stderr)

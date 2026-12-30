@@ -209,9 +209,12 @@ class Network:
                     else (self._transport or httpx.AsyncHTTPTransport(trust_env=False))
                 )
                 async with scope as transport:
+                    diagnostics.sending()
                     response = await transport.handle_async_request(request)
                     response.request = request
-                    diagnostics.http_status(response.status_code)
+                    diagnostics.http_status(
+                        response.status_code, response.headers.get("retry-after")
+                    )
                     try:
                         if response.status_code in {412, 429}:
                             raise SuiError("RATE_LIMITED")

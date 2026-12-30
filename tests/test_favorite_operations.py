@@ -279,6 +279,17 @@ async def test_mcp_proposal_is_opt_in_never_approval(tmp_path, monkeypatch):
         assert (await propose([request()]))["error"] == "ACCESS_DENIED"
 
 
+async def test_review_trace_belongs_to_inbox_not_process_default(box, tmp_path, monkeypatch):
+    other = tmp_path / "other-profile"
+    monkeypatch.setenv("SUIBILI_HOME", str(other))
+    key, view = setup_review(box, Fake())
+    await view.open()
+    await view.execute([0])
+    assert not (other / "logs").exists()
+    ends = [r for r in diagnostics.recent(tmp_path, plan=key[:8]) if r["event"] == "finish"]
+    assert [r["operation"] for r in ends] == ["review_open", "review_execute"]
+
+
 async def test_auto_handoff_and_reopen_only_existing_pending(box, tmp_path, monkeypatch):
     from suibili import desktop, favorites
 
@@ -311,6 +322,11 @@ async def test_auto_handoff_and_reopen_only_existing_pending(box, tmp_path, monk
     with diagnostics.mcp_call():
         assert (await favorites.open_proposal(key))["status"] == "rejected"
     assert len(calls) == 2
+    traces = diagnostics.recent(tmp_path, plan=key[:8])
+    assert [r["operation"] for r in traces] == ["propose", "open_proposal", "open_proposal"]
+    assert all(r["source"] == "mcp" for r in traces)
+    assert traces[0]["window"] == "requested" and traces[-1]["outcome"] == "rejected"
+    assert key not in str(traces)
 
 
 async def test_window_failure_keeps_pending_id(box, tmp_path, monkeypatch):
@@ -329,6 +345,9 @@ async def test_window_failure_keeps_pending_id(box, tmp_path, monkeypatch):
     with diagnostics.mcp_call():
         result = await propose([request()])
     assert result["window"] == "unavailable" and result["id"] == box.pending()["id"]
+    trace = diagnostics.recent(tmp_path, plan=result["id"][:8])[-1]
+    assert trace["window"] == "unavailable" and trace["level"] == "error"
+    assert trace["outcome"] == "pending"
 
 
 async def test_interactive_desk_is_bound_and_consent_is_one_shot(box):
