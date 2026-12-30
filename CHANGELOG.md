@@ -4,16 +4,30 @@
 
 ## Unreleased - 开发中
 
-## [0.7.2] - 2026-12-30
+## [0.8.0] - 2026-12-30
 
-现在可以直接询问助手「哪些收藏夹是私密的」，无需打开夹内视频或提交整理提案。
+只记得封面，也能让助手从一组视频里找出想看的那期。现在还可以直接问「哪些收藏夹是私密的」，无需打开夹内视频。
+
+### 新增
+
+**让助手按需看封面**（[MCP 与 CLI a1c9156](https://github.com/ONEGAYI/SuiBili/commit/a1c9156cbac290e454d2e4cd684b6ad742c06365)）
+
+- 搜索、热门、UP 主投稿、收藏夹内的视频、历史、稍后再看和单条视频信息都提供 `cover_url`。没有可用封面时返回 `null`，浏览列表时不下载图片。
+- 向 `bili_covers` 传入 1–9 个 BV 号。单张返回清晰封面，多张返回编号拼图和 BV 对照。部分封面不可用时保留原位置，避免认错视频。
+- 支持图片的 MCP 宿主直接收到 JPEG；只读文本的宿主仍能取得链接和逐项状态。用 `bili_help(topic="covers")` 查看示例。
 
 ### 改进
 
-**收藏夹列表显示可见性**（[MCP 与 CLI c0740f2](https://github.com/ONEGAYI/SuiBili/commit/c0740f2385ea56fa5d946025078c6090f74950e2)）
+**收藏夹列表显示可见性**（[MCP 与 CLI #11](https://github.com/ONEGAYI/SuiBili/pull/11)）
 
 - `bili_list(source="favorites")` 和 `suibili list favorites` 在每个收藏夹条目中返回 `visibility`：`public` 表示公开，`private` 表示私密。平台标记缺失或无效时返回 `null`，不会误报为公开。
-- 沿用现有的 `favorites` 权限，无需新参数或额外请求。指定 `target` 时，夹内视频的返回格式保持不变。
+- 沿用现有的 `favorites` 权限，无需新参数或额外请求。
+
+### 修复
+
+- 视频搜索结果中夹有课堂等非视频卡片时，不再整页报 `BAD_RESPONSE`。跳过这些卡片后仍可继续翻页。
+
+> **升级后请重载 SuiBili MCP**。获取封面链接不需要额外权限；让助手实际看图需授予已有的 `media` 权限，该权限也允许提取视频片段和音轨。
 
 ## [0.7.1] - 2026-12-30
 
@@ -82,7 +96,7 @@
 > **安装范围**：截图需要另装 FFmpeg，语音识别模型不随包下载。账号登录及本机画面识字需要 Windows。
 
 <!-- 变更链接 -->
-[0.7.2]: https://github.com/ONEGAYI/SuiBili/compare/v0.7.1...v0.7.2
+[0.8.0]: https://github.com/ONEGAYI/SuiBili/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/ONEGAYI/SuiBili/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/ONEGAYI/SuiBili/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/ONEGAYI/SuiBili/commits/v0.6.1
