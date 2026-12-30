@@ -1,72 +1,81 @@
 # SuiBili
 
-![SuiBili：记得一个词，就能找回那一秒。右侧是能跳到 02:14 的图文笔记。](docs/images/hero.jpg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/hero.jpg">
+  <img src="docs/images/hero.webp" width="100%" alt="SuiBili：和你的 Agent 一起逛 B 站。海上的纸船里，心把视频分享给芯，两个小伙伴一起抬头看鲸跃出海面。">
+</picture>
 
-**不用再沿着进度条，一页一页找课件。**
+玩《鸣潮》的时候，我经常拉着 GPT 一起猜剧情，还得叮嘱它别上网偷看答案。
 
-SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回到原片；以后只记得一句话、一个图里的术语，也能在本地查找。可以直接用命令行，也可以交给 Codex 等 AI 助手。
+关掉游戏，在 B 站刷到二创，我顺手把链接发回了刚才那个对话框。毕竟，这段剧情我俩刚过完。
 
-[交给 Agent 安装](INSTALL.md) · [看效果](#demo) · [让 AI 做笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
+「**给你看个东西**。」发完，还得多问一句：「你能看到吗？」
 
-**想让 AI 帮你整理收藏**？把仓库链接和[安装清单](INSTALL.md)交给它即可。AI 一次提交整份清单，Windows 会自动打开[审批台](prototypes/favorites/README.md)。左侧按操作和视频去向切换标签页，勾选会保留。点「已勾选」核对全部选择，在系统窗口一次确认。
+巧的是，我又在 B 站刷到了 [agy-bili](https://github.com/HFZL4444/agy-bili/tree/cbdb805d065aa26f4f13d5e6f32c4fe28260188a)。为了省下第二句，我在它的基础上做了 SuiBili。
 
-**只记得封面**？试试问「帮我搜天文入门课，找出封面上有星图的那一期」。搜索结果带封面链接。授予 `media` 权限后，助手可以一次看整页候选封面。每张拼图最多放 9 格，多张拼图连续编号，也可以单独放大一张。用 `suibili help covers` 查看示例。
+现在，你也可以带上平时聊得来的 Agent 一起逛 B 站。丢条链接过去，聊聊某个镜头，看看弹幕是不是跟你笑在了同一秒。
+
+[交给 Agent 安装](INSTALL.md) · [一起逛逛](#demo) · [收藏与笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
 
 <a id="demo"></a>
 
-## 字幕里没有的词，也能在图里找到
+## 先别看弹幕
 
-![以前只好拖动进度条；现在，在笔记里搜“空气透视”，命中第二集 02:14 的画面文字。](docs/images/search.jpg)
+发完视频链接，可以这么问：
 
-这节自制绘画课里，老师只说了“注意山脊的边缘”。**空气透视**四个字只写在画面上。对示例视频实际抽帧、识别并导出后，检索结果指向 P2 的 02:14。
+> 00:17 这一帧，你第一眼注意到了什么？不许偷看弹幕啊。
 
-上图按实际导出的笔记与检索结果排版。SuiBili 提供命令行和 AI 工具，不需要安装播放器或浏览器插件。
+等它答完，再问：
 
-| 原来 | 现在 | 试着这样问 |
-| --- | --- | --- |
-| 昨天看到一半，找不到链接 | 从观看历史拿到分集和进度 | “接着讲我上次停下来的地方。” |
-| 忘了收藏在哪儿，还是只看了一遍 | 一次查历史、公开收藏和稍后再看，保留同一视频的各个位置 | “帮我找何同学讲手机的那期，只查我的这三处。” |
-| 同一页讲了很久，截了好几张重复图 | 选出不同画面，保留可放大的单帧 | “只留题目、关键步骤和最终效果。” |
-| 只记得课件上的词，搜字幕找不到 | 跨笔记查字幕、截图中的字和批注 | “在哪一集讲过空气透视？给我时间链接。” |
+> 好，现在看看这几秒的弹幕。是不是只有我在盯着右下角那只猫？
+
+SuiBili 可以接到支持本地 MCP 的 Agent 上，也能直接在命令行用。公开字幕、评论和弹幕默认可读。要一起看截图，还得装好 FFmpeg、授予 `media` 权限，并确认 Agent 能打开本机图片。
+
+| 想看点什么 | 试着这样问 |
+| --- | --- |
+| 饭到了，视频还没挑好 | 翻翻热门，挑两条下饭的。你会先点哪条？ |
+| 这期没看够 | 看看这位 UP 主以前的投稿，还有这种风格的吗？ |
+| 只记得封面 | 找几期天文入门课，看看哪张封面上有星图。 |
+| 上次那节画山的课 | 只查我的历史、公开收藏和稍后再看。那期讲远山的，我看到哪儿了？ |
+
+<details>
+<summary>怎么看封面、找回分 P 和进度？</summary>
+
+搜索结果带封面链接。授予 `media` 权限后，Agent 可以一次看整页封面，每张拼图最多 9 格，跨图连续编号，还能单独放大一张。示例见 `suibili help covers`。
+
+查个人列表需本人登录并分别授权：历史 `history`、收藏 `favorites`、稍后再看 `toview`。其中，收藏搜索只覆盖公开夹。同一视频合并展示，保留收藏位置和历史里的分 P、观看进度。示例见 `suibili help search`。
+
+</details>
 
 <a id="workflow"></a>
 
-## 把一条教程读成自己的笔记
+## 收藏了，这次真学
 
-### 接着上次的进度读
+> 帮我把默认收藏夹里的绘画课挑出来，准备挪到我建好的「学画画」里。拿不准的先留着。
 
-手机上看了一半，换到电脑不用重新找视频。
+登录并授权后，Agent 提交一张清单，Windows 会自动打开[收藏审批台](prototypes/favorites/README.md)。按操作或去向切换标签，勾选会保留。点「已勾选」核对全部选择，由你在系统窗口一次确认。关窗后让它重开原单，没变的勾选还在。
 
-- 授权后从历史、稍后再看或收藏夹找回原片。
-- 保留分 P 和进度，不把第二集当成第一集。
-- 先看附近的字幕和章节，有需要再取图。
+挑节没看完的课，接着聊：
 
-> 查我最近看的那节绘画课，先确认分集，再解释暂停位置前后各 30 秒讲了什么。
+> 从历史里找回上次那一 P。对照我暂停前后各 30 秒的字幕和画面，讲讲为什么山画得越淡，看起来反而越远。
 
-### 先看图，再写解读
+> 先读 SuiBili 的 workflow 教程。从带时间的拼图里挑出有变化的几帧。每张写一句批注，分清老师的说法和你的观察，连同原字幕一起存下来。
 
-只抄字幕容易漏掉演示；光看截图，又不知道老师为什么这么做。
+**解读由你或 Agent 来写**。SuiBili 把批注、截图和字幕排成 Markdown 笔记，存在本机。点时间或截图就能回到原片。单独运行 `note --frames` 会选图，不会代写解读。
 
-- 看一张带时间的拼图，选出真正有变化的页面。
-- 核对字幕和画面正文，分清“正在讲”和“同一页稍后讲到”。
-- 把解读放在图前，原字幕留在后面。点击任一时间标签或截图回看。
+![以前只能来回拖进度条；现在搜笔记里的「空气透视」，就能找到 P2 的 02:14。](docs/images/search.jpg)
 
-> 先读 SuiBili 的 workflow 教程。按题面、演示、结果挑图。每张图用一句话解释为什么值得留，标明哪些是作者判断，写好后一次性导出。
+这节自制绘画课里，老师说的是「注意山脊的边缘」，**空气透视**四个字只出现在画面上。上图按实际导出的笔记和检索结果排版，搜到的是 P2 **02:14** 的截图。
 
-**谁写帧摘要？** 你或 AI 助手写。SuiBili 负责取材、核对、排版和保存。单独运行 `note --frames` 会选图，不会替你编出观点。
+<details>
+<summary>离线查笔记、另存新版，或做一份适合跟着画的阅读版</summary>
 
-想另做一份精排阅读版？让助手读 `bili_help(topic="layout")`，或在终端看 `suibili help layout`。告诉它你想用手机跟着做，还是想在大屏上对照两次实验。SuiBili 负责保留原始笔记，助手根据用途另做排版。
+- 做笔记时可以放大单帧核对原图。注意区分老师正在讲的内容和同一页稍后才讲到的内容。
+- 在已保存的笔记里，单字、双字、跨相邻两句字幕的短语都能查。字幕、画面文字和批注分开列出，各带时间。可离线翻页，重建索引不用重下视频。
+- 同一分 P 的同一时间段默认返回原笔记。用 `note --new-version` 另存一份，原件和手改的内容都保留。
+- 想在手机上跟着画，或在大屏上对照两次演示？让 Agent 读 `bili_help(topic="layout")`，按用途另做一份精排阅读版。命令行可用 `suibili help layout` 查看指南。
 
-### 只凭一个词回到原片
-
-忘记了标题也没关系，搜的是已经存下来的内容。
-
-- 支持单字、双字和被拆成相邻两句的短语。
-- 结果区分字幕、画面正文和批注，保留各自的时间。
-- 能离线翻页检索。重建索引不用重下视频。
-- 同一段视频再做一版笔记，用 `note --new-version` 另存，保留原件和手改内容。
-
-> 在我的笔记里搜“空气透视”。先给我截图里的命中，再列出口播中提过它的地方。
+</details>
 
 <a id="start"></a>
 
@@ -74,11 +83,28 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 
 | 想做什么 | 需要什么 |
 | --- | --- |
-| 安装并读公开文字 | Python 3.11+、uv；推荐 Windows |
-| 读本人历史、使用账号字幕 | Windows 本机登录，手机上的哔哩哔哩 App |
+| 安装并读公开文字 | Python 3.11+、uv；从 Git 地址安装另需 Git |
+| 读本人历史、使用账号字幕、整理收藏 | Windows、本机登录和手机上的哔哩哔哩 App；审批台需 WebView2 |
 | 截图和识别画面文字 | PATH 中的 FFmpeg；识字需 Windows 中文 OCR |
 
-**第一步 · 安装**。准备好 Python 3.11 或更高版本和 uv，直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包。Windows 收藏审批台已随包提供，需要 WebView2，无需 Node.js。
+**第一步 · 接上你常用的 Agent**。填入支持本地 MCP（stdio）的客户端名称，把这段话发给能在本机安装软件的 Agent：
+
+```text
+请按 INSTALL.md 安装当前 main 分支：
+https://github.com/ONEGAYI/SuiBili
+接入【客户端名称】。
+首次接入只读公开内容。
+如果已经配置过，保留现有权限。
+```
+
+**第二步 · 确认连上了**。重载服务或新开会话，让 Agent 调用 `bili_doctor` 核对版本和权限。首次只读公开内容时，`mcp_access` 应为 `[]`，不用登录。
+
+**第三步 · 给它看个东西**。贴一条 B 站链接，多分 P 记得保留 `?p=`。比如问：「翻翻热评，有人跟 UP 主意见不一样吗？他们分歧在哪儿？」
+
+<details>
+<summary>自己安装发布版或 main 分支，在命令行试读</summary>
+
+**安装发布版**。推荐 Windows。用 uv 安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包，已含 Windows 收藏审批台。不用另装播放器、浏览器插件或 Node.js。
 
 ```powershell
 uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.9.1/suibili-0.9.1-py3-none-any.whl
@@ -86,34 +112,29 @@ suibili --version
 suibili doctor
 ```
 
-Windows 用户再运行以下命令检查审批台、创建开始菜单入口：
+**从 main 分支安装**。装好 Git，用下面这行替代上面的 `uv tool install`。升级前先关闭审批台并暂停各客户端的 SuiBili 服务。
+
+```powershell
+uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"
+```
+
+**Windows 自检和开始菜单**。两种安装方式都适用：
 
 ```powershell
 suibili desk check
 suibili desk shortcuts
 ```
 
-开始菜单的 SuiBili 里可选「体验收藏整理」「真实收藏（只读）」或「真实提案核对（禁写）」。只读预览先列目录，点开才读取夹内视频。待审清单关窗后仍能重开，原来勾选且内容没变的项会保留。查看 `suibili help favorites` 了解接入方法。升级、回退和宿主验证见 [INSTALL.md](INSTALL.md)。
+开始菜单的 SuiBili 文件夹里，前两项供离线演练，选「体验收藏整理」即可试用。后两项是「真实收藏（只读）」和「真实提案核对（禁写）」。只读预览先列目录，点开才读取夹内视频。详情见 `suibili help favorites`。升级、回退和客户端验证见[安装清单](INSTALL.md)。
 
-<details>
-<summary>需要安装仓库 main 分支？</summary>
-
-已安装 Git 时也可用下面的命令替代上面的安装命令。升级前先关闭审批台并暂停各客户端的 SuiBili 服务。
-
-```powershell
-uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"
-```
-
-</details>
-
-**第二步 · 选一条视频**。多分 P 请保留链接中的 `?p=`。公开试读不需要登录。
+**试读公开视频**。不用登录，多分 P 请保留链接中的 `?p=`。
 
 ```powershell
 $url = Read-Host "粘贴 B 站视频链接"
 suibili read $url --limit 6
 ```
 
-**第三步 · 导出再查**。从返回的 `path` 打开笔记。只要文字，去掉 `--frames` 即可。
+**导出再查**。从返回的 `path` 打开笔记。只要文字，去掉 `--frames --count 6` 即可。
 
 ```powershell
 suibili note $url --frames --count 6
@@ -123,6 +144,27 @@ suibili find $word
 
 如果需要账号字幕，先在本机运行 `suibili login`，再给 `read`、`note`、`find` 都加上 `--account`。只想快速翻用法？运行 `suibili help`。
 
+</details>
+
+<details>
+<summary>更新、开发、语音识别与排错</summary>
+
+**升级已安装的工具**：关闭审批台并暂停各客户端的 SuiBili 服务，把手动安装命令的 `uv tool install` 换成 `uv tool install --reinstall`，后面保留新版的完整链接。用 `suibili --version` 确认版本，Windows 上再运行 `suibili desk check` 和 `suibili desk shortcuts`，然后重载服务。命令找不到时，用 `uv tool dir --bin` 查看安装位置。
+
+**从源码安装**：在仓库根目录运行 `uv tool install .`，更新源码后用 `uv tool install --reinstall .`。开发与测试使用项目虚拟环境：
+
+```powershell
+uv sync --locked
+uv run --frozen pytest -q
+uv run --frozen ruff check src tests scripts
+```
+
+转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务，是否联网取决于所选服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。
+
+遇到错误先用 `suibili logs --level error --limit 1` 找请求编号。审批台报错可用窗口里的 8 位提案编号查询，例如 `suibili logs --plan A1B2C3D4`，核对失败接口、请求次数和是否已发起写入。日志保留七天，字段说明见 `suibili help troubleshooting`。
+
+</details>
+
 <a id="codex"></a>
 
 ## 连接 Codex
@@ -130,21 +172,35 @@ suibili find $word
 <details>
 <summary>注册 MCP、按需开放权限、让 AI 读教程</summary>
 
-先用上面的方式安装。首次注册时从两种方式中选一种，不需要把 Cookie 交给模型。
+已有同名服务就修改原配置。首次手动注册时，在 PowerShell 里找到启动程序，再从下面三种方式中选一种：
 
 ```powershell
 $mcp = (Get-Command suibili-mcp -ErrorAction Stop).Source
-# 只读公开内容和帮助
+```
+
+**读公开内容**。确认服务没有继承 `SUIBILI_MCP_ACCESS` 环境变量：
+
+```powershell
 codex mcp add suibili -- $mcp
 ```
 
-需要读个人历史、用账号字幕并保存图文笔记时，上面的注册命令换成：
+想看封面或截图，在 `$mcp` 后加 `--access media`。这也允许提取音轨和短片。还想保存图文笔记，改用 `--access media,notes`。
+
+**从历史接着看，用账号字幕做图文笔记**。可以用环境变量一次授权：
 
 ```powershell
 codex mcp add suibili --env SUIBILI_MCP_ACCESS=history,content,media,notes -- $mcp
 ```
 
-**客户端不传环境变量时**，可以在已有服务的启动参数中指定权限。例如，只允许读取收藏和使用语音识别：
+**整理收藏**。同时授予读收藏和提建议两项权限：
+
+```powershell
+codex mcp add suibili -- $mcp --access "favorites,favorite_proposals"
+```
+
+需要账号时，由你在本机运行 `suibili login` 扫码，无需把 Cookie 交给模型。
+
+**客户端不传环境变量时**，可以在已有服务的启动参数中指定权限。例如，只额外授权读收藏和语音识别：
 
 ```toml
 # 在现有 [mcp_servers.suibili] 的 command 下添加
@@ -178,25 +234,6 @@ args = ["--access", "favorites,asr"]
 
 </details>
 
-<details>
-<summary>更新、开发、语音识别与排错</summary>
-
-**升级已安装的工具**：退出正在使用 SuiBili 的 MCP 客户端，把上面安装命令的 `uv tool install` 换成 `uv tool install --reinstall`，后面保留新版的完整链接。用 `suibili --version` 确认版本，再重启客户端。命令找不到时，用 `uv tool dir --bin` 查看安装位置。
-
-**从源码安装**：在仓库根目录运行 `uv tool install .`，更新源码后用 `uv tool install --reinstall .`。开发与测试使用项目虚拟环境：
-
-```powershell
-uv sync --locked
-uv run --frozen pytest -q
-uv run --frozen ruff check src tests scripts
-```
-
-转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。
-
-遇到错误先用 `suibili logs --level error --limit 1` 找请求编号。审批台报错可用窗口里的 8 位提案编号查询，例如 `suibili logs --plan A1B2C3D4`，核对失败接口、请求次数和是否已发起写入。日志保留七天，字段说明见 `suibili help troubleshooting`。
-
-</details>
-
 ## 使用前知道这几件事
 
 - 默认只读 B 站。审批台的系统确认仅授权本次勾选项；MCP 能打开窗口、查询结果，不能代为批准。请只处理有权使用的内容。
@@ -212,4 +249,4 @@ uv run --frozen ruff check src tests scripts
 | 记录变更、预览发布说明、发布新版本 | [发布指南](docs/release.md) |
 | 查开发约定 | [路线图](docs/roadmap.md) · [账号](docs/v01-contract.md) · [阅读](docs/v02-contract.md) · [媒体](docs/v03-contract.md) |
 
-SuiBili 基于 [agy-bili](https://github.com/HFZL4444/agy-bili/tree/cbdb805d065aa26f4f13d5e6f32c4fe28260188a) 开发，采用 [MIT 许可](LICENSE)。[上游快照](reference/agy-bili/) 仅供参考，不是安装入口。
+SuiBili 基于 agy-bili 开发，采用 [MIT 许可](LICENSE)。[上游快照](reference/agy-bili/) 仅供参考，不是安装入口。
