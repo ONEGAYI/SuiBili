@@ -13,6 +13,8 @@ from .auth import Session
 from .contracts import ReadingApi, SuiError
 from .cover_links import CoverLinks
 from .cursors import PrivateCursors
+from .explore.search_types import PERSONAL, normalize
+from .explore.session import SearchSession
 from .favorite_hints import RecentFavorites
 from .media import check_resolver
 from .network import Api, Network
@@ -122,6 +124,10 @@ def _grant(scope: str) -> None:
         raise SuiError("ACCESS_DENIED")
 
 
+def _library_grants() -> frozenset[str]:
+    return PERSONAL.intersection(mcp_access.effective()) if diagnostics.is_mcp() else PERSONAL
+
+
 def _optional_asr(enabled: bool, provider: str | None) -> asr.AsrConfig | None:
     if not enabled:
         if provider is not None:
@@ -157,6 +163,7 @@ async def list_videos(
     cursor: str | None = None,
     include_cover: bool = False,
     recent: RecentFavorites | None = None,
+    searches: SearchSession | None = None,
 ) -> Result:
     if source not in {"history", "toview", "favorites"} or (
         target is not None and source != "favorites"
@@ -185,17 +192,21 @@ async def list_videos(
     api = Api(Network(), cookies, on_expired=auth.expire_if_current)
     # Reuse one transport across upstream pages. A directory continuation
     # already in memory should need no transport at all.
-    async with nullcontext() if directory and directory.rows else api.pool():
-        result = await library.list_videos(
-            api,
-            source=source,
-            target=target,
-            limit=limit,
-            cursor=position,
-            include_cover=include_cover,
-            remember=remember,
-            directory=directory,
-        )
+    if searches:
+        searches.bind(cookies["SESSDATA"], _library_grants())
+    with searches.reading(source) if searches else nullcontext() as cache:
+        async with nullcontext() if directory and directory.rows else api.pool():
+            result = await library.list_videos(
+                api,
+                source=source,
+                target=target,
+                limit=limit,
+                cursor=position,
+                include_cover=include_cover,
+                remember=remember,
+                directory=directory,
+                cache=cache,
+            )
     if result.get("partial_error"):
         diagnostics.partial_error(result["partial_error"])
     if result.get("next_cursor") is not None:
@@ -245,11 +256,88 @@ async def extract(
     return await reading.extract(api, url, cache=cache, **filters)
 
 
-@public
-async def discover(**filters) -> Result:
-    from . import explore
+def _search_result(result: Result) -> Result:
+    if failure := result.get("error") or result.get("partial_error"):
+        diagnostics.partial_error(failure)
+    return result
 
-    return await explore.discover(await _content(False), **filters)
+
+@public
+async def discover(
+    *,
+    source: str | None = None,
+    uid: int | None = None,
+    query: str | None = None,
+    limit: int = 10,
+    cursor: str | None = None,
+    searches: SearchSession | None = None,
+    **filters,
+) -> Result:
+    from . import explore
+    from .explore import native, personal
+
+    if not any(value is not None for value in filters.values()):
+        api = Api(Network())
+        async with api.pool():
+            result = await explore.discover(
+                api,
+                source="search" if source is None else source,
+                query=query,
+                uid=uid,
+                limit=limit,
+                cursor=cursor,
+            )
+        return _search_result(result)
+    if source is not None or uid is not None or type(limit) is not int or limit < 1:
+        raise SuiError("INVALID_REQUEST")
+    q = normalize(query=query, **filters)
+    state = searches or SearchSession()
+    requested = PERSONAL.intersection(q.scopes)
+    grants = _library_grants()
+    network = Network()
+    anonymous = Api(network)
+    private = None
+    login_error = "LOGIN_REQUIRED"
+    flow = state.public
+    if requested:
+        allowed = requested & grants
+        ticket = None
+        if allowed:
+            try:
+                auth, cookies = await _access(next(iter(allowed)))
+            except SuiError as exc:
+                login_error = exc.code
+            else:
+                ticket = cookies["SESSDATA"]
+                private = Api(network, cookies, on_expired=auth.expire_if_current)
+        state.bind(ticket, grants)
+        if private is None and len(requested) == len(q.scopes):
+            raise SuiError(login_error if allowed else "ACCESS_DENIED")
+        flow = state.private
+
+    async def fetch(scope: str, position):
+        if scope not in PERSONAL:
+            return await native.fetch(anonymous, q, scope, position)
+        if scope not in grants:
+            raise SuiError("ACCESS_DENIED")
+        if private is None:
+            raise SuiError(login_error)
+        with state.reading(scope) as cache:
+            return await personal.fetch(private, q, scope, position, cache)
+
+    async with network.pool():
+        result = await flow.run(q, fetch, limit=limit, cursor=cursor)
+    return _search_result(result)
+
+
+@public
+async def search_uploaders(*, query: str, limit: int = 10, cursor: str | None = None) -> Result:
+    from .explore import native
+
+    api = Api(Network())
+    async with api.pool():
+        result = await native.uploaders(api, query=query, limit=limit, cursor=cursor)
+    return _search_result(result)
 
 
 @public

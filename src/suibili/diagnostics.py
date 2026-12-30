@@ -61,6 +61,7 @@ _STAGES = {
     "player",
     "summary",
     "search",
+    "search_uploaders",
     "uploads",
     "popular",
     "discover",

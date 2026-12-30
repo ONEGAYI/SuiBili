@@ -2,6 +2,7 @@
 
 import html
 import re
+from collections.abc import Callable
 
 from suibili.contracts import ReadingApi, SuiError
 from suibili.cover_links import cover_url
@@ -18,6 +19,11 @@ def _duration(value: object) -> int | None:
     return natural(value)
 
 
+def plain(value: str) -> str:
+    """Strip the search interface's keyword marks, not arbitrary user text."""
+    return html.unescape(re.sub(r"</?em\b[^>]*>", "", value, flags=re.IGNORECASE))
+
+
 def _video(item: dict, source: str) -> dict:
     bvid = item.get("bvid")
     title = text(item.get("title"), 512)
@@ -25,7 +31,7 @@ def _video(item: dict, source: str) -> dict:
         raise SuiError("BAD_RESPONSE")
     uploader, views = item.get("author"), item.get("play")
     if source == "search":
-        title = html.unescape(re.sub(r"</?em\b[^>]*>", "", title, flags=re.IGNORECASE))
+        title = plain(title)
     elif source == "popular":
         owner, stats = item.get("owner"), item.get("stat")
         uploader = owner.get("name") if isinstance(owner, dict) else ""
@@ -41,6 +47,101 @@ def _video(item: dict, source: str) -> dict:
     }
 
 
+async def read_page(
+    api: ReadingApi,
+    source: str,
+    number: int,
+    *,
+    query: str | None = None,
+    uid: int | None = None,
+    order: str = "totalrank",
+    **filters: int,
+) -> tuple[list[dict], bool, int | None]:
+    """Fetch one server page. Offsets within a page count only the requested card type."""
+    # Stable endpoint page sizes; changing a caller's limit cannot skip rows.
+    if source in ("search", "bili_user"):
+        kind = "video" if source == "search" else "bili_user"
+        size = PAGE_SIZE if kind == "video" else 10
+        options = {"order": order, **filters} if kind == "video" else {}
+        data = await api.get(
+            "search",
+            search_type=kind,
+            keyword=query,
+            page=number,
+            page_size=size,
+            **options,
+        )
+        total = natural(data.get("numResults"))
+        entries = [] if total == 0 and "result" not in data else rows(data, "result")
+        pages = natural(data.get("numPages"))
+        if entries and "page" in data and natural(data["page"]) != number:
+            raise SuiError("BAD_RESPONSE")
+        size = natural(data.get("pagesize")) or size
+        more = number < pages if pages is not None else len(entries) >= size
+        # The original page size includes non-video cards (e.g. ketang).
+        return [row for row in entries if row.get("type", kind) == kind], more, total
+    if source == "uploads":
+        data = await api.get("uploads", mid=uid, order="pubdate", pn=number, ps=PAGE_SIZE)
+        listing, info = data.get("list"), data.get("page")
+        if not isinstance(listing, dict):
+            raise SuiError("BAD_RESPONSE")
+        entries = rows(listing, "vlist")
+        if not isinstance(info, dict):
+            info = {}
+        if entries and "pn" in info and natural(info["pn"]) != number:
+            raise SuiError("BAD_RESPONSE")
+        count = natural(info.get("count"))
+        size = natural(info.get("ps")) or PAGE_SIZE
+        more = number * size < count if count is not None else len(entries) >= size
+        return entries, more, count
+    require(source == "popular")
+    data = await api.get("popular", pn=number, ps=PAGE_SIZE)
+    entries = rows(data, "list")
+    return entries, not data.get("no_more", len(entries) < PAGE_SIZE), None
+
+
+def popular_progress(entries: list[dict], previous: tuple[str, ...] | None) -> tuple[str, ...]:
+    """Popular doesn't echo a page number. Don't loop on an identical non-final page."""
+    ids = tuple(row.get("bvid") for row in entries)
+    if ids == previous:
+        raise SuiError("BAD_RESPONSE")
+    return ids
+
+
+async def collect(
+    api: ReadingApi,
+    source: str,
+    *,
+    query: str | None,
+    limit: int,
+    cursor: str | None,
+    project: Callable[[dict], dict],
+    uid: int | None = None,
+) -> dict:
+    """Stateless, query-bound cursors for legacy discovery and user search."""
+    require(type(limit) is int and limit > 0)
+    # Legacy consumers expect a single page for small limits, even on an all-course page.
+    fill = source == "bili_user" or limit > PAGE_SIZE
+    page = Page.parse(cursor, source, query, uid)
+    previous = None
+    items = []
+    while True:
+        try:
+            entries, more, _ = await read_page(api, source, page.number, query=query, uid=uid)
+        except SuiError as exc:
+            if not items or exc.code != "RATE_LIMITED":
+                raise
+            return {"items": items, "partial_error": exc.code, "next_cursor": cursor}
+        if source == "popular" and more:
+            previous = popular_progress(entries, previous)
+        result = page.slice(entries, limit - len(items), more=more)
+        items.extend(project(entry) for entry in result["items"])
+        cursor = result["next_cursor"]
+        if not fill or len(items) == limit or cursor is None:
+            return {"items": items, "next_cursor": cursor}
+        page = Page.parse(cursor, source, query, uid)
+
+
 async def discover(
     api: ReadingApi,
     *,
@@ -50,7 +151,6 @@ async def discover(
     limit: int = 10,
     cursor: str | None = None,
 ) -> dict:
-    require(type(limit) is int and 1 <= limit <= 30)
     if source == "search":
         require(isinstance(query, str) and 0 < len(query.strip()) <= 128 and uid is None)
         query = query.strip()
@@ -58,37 +158,13 @@ async def discover(
         require(type(uid) is int and 0 < uid < 2**63 and query is None)
     else:
         require(source == "popular" and uid is None and query is None)
-    page = Page.parse(cursor, source, query, uid)
-    # Stable endpoint page sizes; changing a caller's limit cannot skip rows.
-    if source == "search":
-        data = await api.get(
-            "search",
-            search_type="video",
-            keyword=query,
-            order="totalrank",
-            page=page.number,
-            page_size=PAGE_SIZE,
-        )
-        entries = [] if natural(data.get("numResults")) == 0 else rows(data, "result")
-        pages = natural(data.get("numPages"))
-        more = page.number < pages if pages is not None else len(entries) >= PAGE_SIZE
-    elif source == "uploads":
-        data = await api.get("uploads", mid=uid, order="pubdate", pn=page.number, ps=PAGE_SIZE)
-        listing, info = data.get("list"), data.get("page")
-        if not isinstance(listing, dict):
-            raise SuiError("BAD_RESPONSE")
-        entries = rows(listing, "vlist")
-        count = natural(info.get("count")) if isinstance(info, dict) else None
-        more = page.number * PAGE_SIZE < count if count is not None else len(entries) >= PAGE_SIZE
-    else:
-        data = await api.get("popular", pn=page.number, ps=PAGE_SIZE)
-        entries = rows(data, "list")
-        more = not data.get("no_more", len(entries) < PAGE_SIZE)
-    more = bool(entries) and more
-    if source == "search":
-        # A video search can mix in non-video cards (e.g. ketang). Count videos
-        # within the page, but advance by the original server page even if all were cards.
-        entries = [row for row in entries if row.get("type", "video") == "video"]
-    result = page.slice(entries, limit, more=more)
-    result["items"] = [_video(entry, source) for entry in result["items"]]
+    result = await collect(
+        api,
+        source,
+        query=query,
+        uid=uid,
+        limit=limit,
+        cursor=cursor,
+        project=lambda row: _video(row, source),
+    )
     return {"source": source, **result}

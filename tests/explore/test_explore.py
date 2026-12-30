@@ -75,6 +75,65 @@ async def test_search_counts_only_videos_and_can_advance_past_course_pages(api):
         await discover(api, **params)
 
 
+async def test_legacy_large_search_fills_from_an_old_cursor_across_course_pages(api):
+    # 0.8.0 search "摄影", two videos already consumed on page 1.
+    old = "WyI5Zjg4MTIyMDRjMmU5MTRlYzA5YjU3ZTQiLDEsMiwiIl0="
+    videos = [dict(ITEM, bvid=f"BV{index:010d}") for index in range(40)]
+    card = {"type": "ketang"}
+    pages = [videos[:20], [card] * 20, [card, *videos[20:39]], videos[39:]]
+
+    async def search(endpoint, *, page, page_size, **kwargs):
+        assert endpoint == "search" and page_size == 20
+        return {"result": pages[page - 1], "numPages": 4}
+
+    api.get.side_effect = search
+    params = dict(source="search", query="摄影")
+    page = await discover(api, **params, cursor=old, limit=33)
+    assert set(page) == {"source", "items", "next_cursor"} and page["source"] == "search"
+    assert [v["bvid"] for v in page["items"]] == [v["bvid"] for v in videos[2:35]]
+    assert set(page["items"][0]) == {
+        "bvid",
+        "title",
+        "url",
+        "cover_url",
+        "uploader",
+        "views",
+        "duration_sec",
+    }
+    assert [c.kwargs["page"] for c in api.get.await_args_list] == [1, 2, 3]
+    rest = await discover(api, **params, cursor=page["next_cursor"], limit=200)
+    assert [v["bvid"] for v in rest["items"]] == [v["bvid"] for v in videos[35:]]
+    assert rest["next_cursor"] is None
+    api.detail.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", ["popular", "uploads"])
+async def test_large_legacy_read_stops_on_rate_limit_and_resumes_failed_page(api, source):
+    params = {"source": source, "limit": 35}
+    if source == "popular":
+        first = {"list": [ITEM], "no_more": False}
+        last = {"list": [dict(ITEM, bvid=SECOND)], "no_more": True}
+    else:
+        params["uid"] = 9876
+        first = {"list": {"vlist": [ITEM]}, "page": {"count": 21}}
+        last = {"list": {"vlist": [dict(ITEM, bvid=SECOND)]}, "page": {"count": 21}}
+    api.get.side_effect = [first, SuiError("RATE_LIMITED"), last]
+    partial = await discover(api, **params)
+    assert partial["partial_error"] == "RATE_LIMITED"
+    assert partial["next_cursor"] and api.get.await_count == 2
+    rest = await discover(api, **params, cursor=partial["next_cursor"])
+    assert rest["next_cursor"] is None
+    assert [r["bvid"] for r in partial["items"] + rest["items"]] == [BV, SECOND]
+    assert [c.kwargs["pn"] for c in api.get.await_args_list] == [1, 2, 2]
+
+
+async def test_large_popular_read_does_not_repeat_a_stalled_page_to_fill_limit(api):
+    api.get.return_value = {"list": [ITEM], "no_more": False}
+    with pytest.raises(SuiError, match="BAD_RESPONSE"):
+        await discover(api, source="popular", limit=50)
+    assert api.get.await_count == 2
+
+
 async def test_popular_and_uploads_use_their_own_shapes(api):
     api.get.return_value = {
         "list": [
@@ -131,7 +190,7 @@ async def test_discovery_includes_static_cover_only_without_fetching_images(api,
         {"source": "uploads", "uid": -1},
         {"source": "uploads", "uid": True},
         {"source": "popular", "limit": 0},
-        {"source": "popular", "limit": 31},
+        {"source": "popular", "limit": True},
         {"source": "popular", "cursor": "bad"},
         {"source": "popular", "cursor": "a" * 5000},
     ],

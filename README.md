@@ -25,6 +25,7 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 | 原来 | 现在 | 试着这样问 |
 | --- | --- | --- |
 | 昨天看到一半，找不到链接 | 从观看历史拿到分集和进度 | “接着讲我上次停下来的地方。” |
+| 忘了收藏在哪儿，还是只看了一遍 | 一次查历史、公开收藏和稍后再看，保留同一视频的各个位置 | “帮我找何同学讲手机的那期，只查我的这三处。” |
 | 同一页讲了很久，截了好几张重复图 | 选出不同画面，保留可放大的单帧 | “只留题目、关键步骤和最终效果。” |
 | 只记得课件上的词，搜字幕找不到 | 跨笔记查字幕、截图中的字和批注 | “在哪一集讲过空气透视？给我时间链接。” |
 
@@ -166,6 +167,7 @@ args = ["--access", "favorites,asr"]
 | 完整教程、版本和状态 | help、doctor、status | bili_help、bili_doctor、bili_status |
 | 视频信息、章节和字幕 | video、read | bili_video、bili_extract |
 | 个人列表、站内搜索 | list、search、uploads、popular | bili_list、bili_search |
+| 跨列表查视频、筛选发布者 | 用 `suibili help search` 查看示例 | bili_search（scopes、uploader_ids）、bili_search_uploaders |
 | 看视频封面 | 列表及 video 返回 cover_url | bili_covers（单张或编号拼图） |
 | 收藏整理 | [suibili desk](prototypes/favorites/README.md) | bili_fav_propose、bili_fav_open、bili_fav_status（默认不注册） |
 | 评论、弹幕 | comments、danmaku | bili_comments、bili_danmaku |

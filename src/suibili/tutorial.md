@@ -21,7 +21,8 @@ suibili read $url --limit 6
 | 安装、升级、启动与自检 | `suibili help install` |
 | 扫码、找回观看位置、稍后再看、收藏 | `suibili help account` |
 | AI 整理收藏、打开审批台、一次确认 | `suibili help favorites` |
-| 读字幕、翻页、搜索视频、查评论和弹幕 | `suibili help reading` |
+| 跨历史、公开收藏和稍后再看找视频，按 UP 主或发布时间筛选 | `suibili help search` |
+| 读字幕、翻页、查评论和弹幕 | `suibili help reading` |
 | 让助手看编号封面拼图，挑一张放大 | `suibili help covers` |
 | 智能选帧、定点截图、核词、音频和短片 | `suibili help media` |
 | 手写批注、离线查笔记、恢复索引 | `suibili help notes` |
@@ -49,7 +50,7 @@ suibili help workflow --export ".\图文笔记工作流.md"
 
 ### 1. 先确认视频和覆盖范围
 
-有链接就直接用。只有用户要求从个人列表找视频时，才调用 `bili_list`。历史页码不明时不要猜 P1。用 `bili_video` 或 `bili_extract` 核对 BV、页号、CID、标题和时长；若历史的 CID 与当前分 P 不一致，先解决差异。
+有链接就直接用。只有用户要求从个人列表找视频时，才用 `bili_list` 浏览或用 `bili_search` 指定个人范围。历史页码不明时不要猜 P1。用 `bili_video` 或 `bili_extract` 核对 BV、页号、CID、标题和时长；若历史的 CID 与当前分 P 不一致，先解决差异。
 
 先用 `bili_extract(url=…, mode="overview")` 看章节、摘要和抽样字幕，再用 `mode="page"` 连续读，保留筛选条件，传 `next_cursor` 到下一次的 `cursor`，直至为空。不要把概览当全片。只处理片段时标出范围；图文笔记每份最多 10 分钟，长课分段做。需要登录时只在获准后加 `account=true`，并贯穿取材、保存、查找。
 
@@ -256,6 +257,58 @@ suibili danmaku $url --at-ms 30000
 | login_required | 未确认是否有字幕；检查账号和本次请求是否使用登录态 |
 | forbidden / rate_limited / unavailable | 无权、限流或暂不可用，不要据此触发转写 |
 
+## search · 按范围和 UP 主找视频
+
+“有个讲手机的视频，我忘记收藏了还是放进了稍后再看。” 让助手一次查两处：
+
+```json
+{"scopes":["favorites","toview"],"query":"手机"}
+```
+
+`bili_search` 的 `scopes` 选**在哪里搜**，`uploader_ids` 选**谁发的**。多处取并集，多位 UP 主命中其一即可；不同条件需要同时满足。省略 `scopes` 默认查全站。只选个人范围时，关键词不会发往全站搜索。只有用户要求时才查个人范围；分别需要同名权限。
+
+| 想找什么 | 传给 `bili_search` |
+| --- | --- |
+| 我看过的某位 UP 主的作品，最近看的在前 | `{"scopes":["history"],"uploader_ids":[163637592],"sort":"watched_at"}` |
+| 去两个公开夹查摄影（换成自己的夹号） | `{"scopes":["favorites"],"folder_ids":[101,205],"query":"摄影"}` |
+| 热门榜中与摄影相关的视频 | `{"scopes":["popular"],"query":"摄影"}` |
+| 某位 UP 主的投稿中与手机有关的视频 | `{"scopes":["site"],"uploader_ids":[163637592],"query":"手机"}` |
+
+只知道昵称时，可用 `bili_search_uploaders(query="老师好我叫何同学")` **公开查找**候选，核对身份后把 `uploader_id` 放进列表。不要擅自将个人列表里的搜索词交给公开接口。查历史时已知 UID 可直接筛，无需查投稿。
+
+- `favorites` 只搜索当前账号目录中可确认公开的收藏夹。用 `bili_list(source="favorites")` 找 `media_id`。`folder_ids` 只作用于收藏；包含私密、未知或不属于当前目录的夹号时，该范围返回 `ACCESS_DENIED`。
+- `site` 不指定作者时由 B 站搜索，必须给关键词，标签或简介也可能命中。指定作者时从投稿中查找。投稿、热门和个人列表按已有标题、分集名、昵称、标签和简介做本地文字匹配，不逐条调详情。搜字幕内容看 `reading`，跨本地笔记搜看 `notes`。
+- 需要标签、简介、视频标记、作者头像链接时用 `include` 选择 `tags / description / flags / uploader_avatar`。`favorite_count` 是全站收藏数，不代表你已收藏。上游没给的字段为 `null`。
+
+### 组合全站筛选
+
+例如查 2024 年数码区的摄影视频，时长 10 到 30 分钟、播放量从高到低：
+
+```json
+{
+  "scopes": ["site"],
+  "query": "摄影",
+  "category_id": 95,
+  "duration": "10_to_30m",
+  "published_from": "2024-01-01T00:00:00+08:00",
+  "published_before": "2025-01-01T00:00:00+08:00",
+  "sort": "views",
+  "include": ["tags", "description"]
+}
+```
+
+发布时间用带时区的 ISO 8601 整秒，包含起点、不含终点，返回的 `published_at` 是 Unix 秒。`duration` 可选 `under_10m / 10_to_30m / 30_to_60m / over_60m`，本地以 10、30、60 分钟为下一档的起点。仅全站关键词搜索支持 `relevance / views / published_at / danmaku / favorite_count` 排序，单个作者的投稿可用 `published_at`，单查历史可用 `watched_at`。多范围请省略 `sort`：每处保留原顺序，交替取结果，不比较不同来源的相关性分数。
+
+### 续查和判断结果
+
+`limit` 是希望拿到的不同 BV 数，默认 10。查看每条的 `matches` 了解命中字段、具体分 P 和夹号。回到历史位置时用那条命中的 `url` 和 `cid`。同一视频在下一页又有命中，按 `match_updates` 中的 BV 追加记录，不重复计算视频数。
+
+`coverage` 按范围列出已检查行数 `scanned`、命中行数 `matched`、是否读完 `complete` 和错误。行数包含已读但尚未显示的匹配项，不是不同 BV 数。`reported_total` 是上游报告值，可能含课堂等非视频卡片。某条记录缺少作者 UID 时会计入 `unknown_uploader_count`。整路读完却都缺筛选所需字段时，看 `unavailable_filters`，不要把无法判断当作没有结果。
+
+有 `next_cursor` 时，在同一 MCP 实例沿用查询条件，把最新的续点原样传给 `cursor`，可以调整 `limit`。遇到 `RATE_LIMITED` 先停，保留已得到的记录，恢复后再续查。切换账号、权限变更或游标失效后重新开始。`bili_list` 主动浏览会刷新已读资料；范围搜索会在内存中复用近期读页。
+
+兼容旧调用：仅给 `query` 或使用 `source="search" / "uploads" / "popular"` 和旧 `uid` 时仍返回原格式。要看新字段请显式传 `scopes` 或使用新筛选参数，不要与旧选择器混用。CLI 仍可用 `search`、`uploads` 和 `popular`。
+
 ## covers · 按封面找视频
 
 可以直接问助手：「帮我搜几期天文入门课，先看封面，找出有星图的那一期。」搜索只返回链接；需要看图时，再按 BV 号取封面，不必下载视频。
@@ -384,9 +437,9 @@ args = ["--access", "media,notes"]
 | 操作 | 工具 | 授权 |
 | --- | --- | --- |
 | 读本教程、检查本地状态与工具 | bili_help、bili_status、bili_doctor | 不需要额外授权 |
-| 匿名元数据、站内搜索、热门、UP 主投稿 | bili_video、bili_search | 不需要额外授权 |
+| 匿名元数据、站内搜索、热门、UP 主候选和投稿 | bili_video、bili_search、bili_search_uploaders | 不需要额外授权 |
 | 分 P 字幕、章节、评论、弹幕 | bili_extract、bili_comments、bili_danmaku | 公开内容默认可读；支持账号的工具传 account=true 时另需 content |
-| 观看历史、稍后再看、收藏 | bili_list | 分别为 history、toview、favorites |
+| 观看历史、稍后再看、收藏 | bili_list、bili_search 的个人范围 | 分别为 history、toview、favorites |
 | 投递、重开审批台、查询本地收藏提案 | bili_fav_propose、bili_fav_open、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
 | 封面拼图、视频帧、音轨和短片 | bili_covers、bili_media | media |
 | 本地转写 | bili_transcribe | asr |

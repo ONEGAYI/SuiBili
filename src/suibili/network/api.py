@@ -56,7 +56,17 @@ _ROUTES = {
     ),
     "search": _Read(
         "/x/web-interface/wbi/search/type",
-        ("search_type", "keyword", "order", "page", "page_size"),
+        (
+            "search_type",
+            "keyword",
+            "order",
+            "page",
+            "page_size",
+            "duration",
+            "tids",
+            "pubtime_begin_s",
+            "pubtime_end_s",
+        ),
         signed=True,
     ),
     "uploads": _Read("/x/space/wbi/arc/search", ("mid", "ps", "pn", "order"), signed=True),

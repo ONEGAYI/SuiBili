@@ -244,6 +244,7 @@ async def test_stdio_contract(home):
             "bili_list",
             "bili_extract",
             "bili_search",
+            "bili_search_uploaders",
             "bili_covers",
             "bili_comments",
             "bili_danmaku",

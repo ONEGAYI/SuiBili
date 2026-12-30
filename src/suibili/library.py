@@ -1,14 +1,26 @@
-"""Read personal Bilibili feeds on demand, without caching identities or responses."""
+"""Read personal feeds on demand. Only projected rows may be reused in the same login."""
 
 import re
+from typing import TYPE_CHECKING
 
 from .contracts import ReadingApi, SuiError
 from .cover_links import cover_key, cover_url
 from .favorite_hints import Directory
 
+if TYPE_CHECKING:
+    from .explore.personal import LibraryCache
+
 _BVID = re.compile(r"BV[A-Za-z0-9]{10}")
 _HISTORY_BUSINESS = {"archive", "pgc", "cheese"}
 _MAX_ID = 2**63 - 1
+
+
+def count_empty_pages(previous: int, *, empty: bool) -> int:
+    """For nonterminal pages, tolerate hidden entries without spinning indefinitely."""
+    count = previous + 1 if empty else 0
+    if count >= 8:
+        raise SuiError("BAD_RESPONSE")
+    return count
 
 
 def _positive(value: object, maximum: int = _MAX_ID) -> bool:
@@ -40,7 +52,7 @@ def _link(bvid: object) -> tuple[str | None, str | None]:
     return bvid, f"https://www.bilibili.com/video/{bvid}/"
 
 
-def _history_item(row: dict) -> dict:
+def history_item(row: dict) -> dict:
     history = row.get("history")
     if not isinstance(history, dict) or not history:
         raise SuiError("BAD_RESPONSE")
@@ -86,7 +98,7 @@ def _history_cursor(value: dict, *, error: str) -> str | None:
     return f"history:{business}:{maximum}:{viewed}"
 
 
-async def _history(
+async def history_page(
     api: ReadingApi, limit: int, cursor: str | None
 ) -> tuple[list[dict], str | None]:
     params = {}
@@ -103,11 +115,14 @@ async def _history(
         raise SuiError("BAD_RESPONSE")
     new = data.get("cursor")
     token = None
-    if rows and new is not None:
+    # The cursor advances over the raw stream, including fully hidden pages.
+    if new is not None:
         if not isinstance(new, dict):
             raise SuiError("BAD_RESPONSE")
         token = _history_cursor(new, error="BAD_RESPONSE")
-    return [_history_item(row) for row in rows], token
+        if token is not None and token == cursor:
+            raise SuiError("BAD_RESPONSE")
+    return rows, token
 
 
 def _position(cursor: str | None, prefix: str) -> int:
@@ -137,7 +152,7 @@ def _folder(row: dict) -> dict:
     }
 
 
-def _video(row: dict) -> dict:
+def video_item(row: dict) -> dict:
     bvid, url = _link(row.get("bvid") or row.get("bv_id"))
     owner = row.get("owner") or row.get("upper")
     return {
@@ -148,6 +163,11 @@ def _video(row: dict) -> dict:
         "uploader": _text(owner.get("name")) if isinstance(owner, dict) else "",
         "duration_sec": _number(row.get("duration")),
     }
+
+
+def _brief_video(card: dict) -> dict:
+    fields = ("bvid", "url", "cover_url", "title", "uploader", "duration_sec")
+    return {key: card[key] for key in fields}
 
 
 def invalid_candidate(row: dict) -> bool:
@@ -178,40 +198,78 @@ def _collection_position(cursor: str | None, prefix: str, limit: int) -> tuple[i
     if skip:
         return size, page, skip
 
-    # At a page boundary we know the exact raw slot. Grow back to full pages
-    # without overlapping any previous slot or crossing a review-page boundary.
-    start = (page - 1) * size
+    size, page = collection_window((page - 1) * size)
+    return size, page, 0
+
+
+def collection_window(start: int) -> tuple[int, int]:
+    """Advance by raw slots, retaining the review desk's 20-slot page boundaries."""
     room = 20 - start % 20
     size = next(n for n in range(room, 0, -1) if start % n == 0)
-    return size, start // size + 1, 0
+    return size, start // size + 1
 
 
-async def _collection(
-    api: ReadingApi, target: int, limit: int, cursor: str | None, remember=None
-) -> tuple[list[dict], str | None]:
-    prefix = f"favorites:{target}"
-    size, page, skip = _collection_position(cursor, prefix, limit)
+async def collection_page(
+    api: ReadingApi, target: int, size: int, page: int
+) -> tuple[list[dict], int | None, object]:
     data = await api.get("favorites", media_id=target, ps=size, pn=page, platform="web")
     rows = _rows(data, "medias")
     has_more = data.get("has_more", len(rows) == size)
     if len(rows) > size or not isinstance(has_more, bool):
         raise SuiError("BAD_RESPONSE")
+    return rows, page * size if has_more else None, data.get("info")
+
+
+async def _collection(
+    api: ReadingApi,
+    target: int,
+    limit: int,
+    cursor: str | None,
+    remember,
+    cache: "LibraryCache | None",
+) -> tuple[list[dict], str | None]:
+    prefix = f"favorites:{target}"
+    size, page, skip = _collection_position(cursor, prefix, limit)
+    rows, following, info = await collection_page(api, target, size, page)
     if skip and skip >= len(rows):
         raise SuiError("INVALID_CURSOR")
+    start = (page - 1) * size
+    if cache is not None:
+        # Keep a projection of the whole fetched page, not just its visible slice.
+        cache.remember_folder(target, start, rows, following, info)
     shown = rows[skip : skip + limit]
-    items = [dict(_video(row), invalid_candidate=invalid_candidate(row)) for row in shown]
+    items = [dict(video_item(row), invalid_candidate=invalid_candidate(row)) for row in shown]
     if remember and shown:
-        remember(shown, (page - 1) * size + skip)
+        remember(shown, start + skip)
     token = None
     if skip + len(shown) < len(rows):
         token = f"{prefix}:{size}:{page}:{skip + len(shown)}"
-    elif has_more:
+    elif following is not None:
         token = f"{prefix}:{size}:{page + 1}"
     return items, token
 
 
+async def watch_later(api: ReadingApi) -> list[dict]:
+    return _rows(await api.get("toview"), "list")
+
+
+async def folder_index(api: ReadingApi) -> tuple[int, list[dict]]:
+    profile = await api.get("profile")
+    if profile.get("isLogin") is False:
+        raise SuiError("SESSION_EXPIRED")
+    if profile.get("isLogin") is not True or not _positive(profile.get("mid")):
+        raise SuiError("BAD_RESPONSE")
+    mid = profile["mid"]
+    return mid, _rows(await api.get("folders", up_mid=mid), "list")
+
+
 async def _local_page(
-    api: ReadingApi, source: str, limit: int, cursor: str | None, directory: Directory | None = None
+    api: ReadingApi,
+    source: str,
+    limit: int,
+    cursor: str | None,
+    directory: Directory | None,
+    cache: "LibraryCache | None",
 ) -> tuple[list[dict], str | None]:
     # Watch Later and the folder index return an entire list. Never persist a snapshot.
     start = _position(cursor, source)
@@ -219,20 +277,23 @@ async def _local_page(
         rows = directory.rows
         project = _folder
     elif source == "favorites":
-        profile = await api.get("profile")
-        if profile.get("isLogin") is False:
-            raise SuiError("SESSION_EXPIRED")
-        if profile.get("isLogin") is not True or not _positive(profile.get("mid")):
-            raise SuiError("BAD_RESPONSE")
-        rows = _rows(await api.get("folders", up_mid=profile["mid"]), "list")
+        mid, rows = await folder_index(api)
+        if cache is not None:
+            cache.remember_directory(mid, rows)
         if directory is not None:
             directory.rows = [
                 {k: row.get(k) for k in ("id", "title", "media_count", "attr")} for row in rows
             ]
         project = _folder
     else:
-        rows = _rows(await api.get("toview"), "list")
-        project = _video
+        snapshot = cache.find(source) if cache is not None and cursor else None
+        if snapshot is not None:
+            rows, project = snapshot.items, _brief_video
+        else:
+            rows = await watch_later(api)
+            if cache is not None:
+                cache.remember(source, rows)
+            project = video_item
     stop = start + limit
     return [project(row) for row in rows[start:stop]], f"{source}:{stop}" if stop < len(
         rows
@@ -249,6 +310,7 @@ async def list_videos(
     include_cover: bool = False,
     remember=None,
     directory: Directory | None = None,
+    cache: "LibraryCache | None" = None,
 ) -> dict:
     """Read at most limit items. A server page may only cover part of the request."""
     if source not in ("history", "toview", "favorites") or not _positive(limit):
@@ -270,17 +332,20 @@ async def list_videos(
         while len(items) < limit:
             remaining = limit - len(items)
             if source == "history":
-                batch, token = await _history(api, min(30, remaining), token)
+                rows, following = await history_page(api, min(30, remaining), token)
+                batch = [history_item(row) for row in rows]
+                if cache is not None:
+                    cache.remember(source, rows, token, following)
+                token = following
             elif target is not None:
-                batch, token = await _collection(api, target, remaining, token, remember)
+                batch, token = await _collection(api, target, remaining, token, remember, cache)
             else:
-                batch, token = await _local_page(api, source, remaining, token, directory)
+                batch, token = await _local_page(api, source, remaining, token, directory, cache)
             items.extend(batch)
             if token is None:
                 break
-            # A whole page can be hidden, but a broken has_more must not spin forever.
-            empty_pages = 0 if batch else empty_pages + 1
-            if token in seen or empty_pages >= 8:
+            empty_pages = count_empty_pages(empty_pages, empty=not batch)
+            if token in seen:
                 raise SuiError("BAD_RESPONSE")
             seen.add(token)
     except SuiError as exc:
