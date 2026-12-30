@@ -39,6 +39,7 @@ _ROUTES = {
     ),
     "toview": _Read("/x/v2/history/toview/web", private=True),
     "folders": _Read("/x/v3/fav/folder/created/list-all", ("up_mid",), private=True),
+    "folder_info": _Read("/x/v3/fav/folder/info", ("media_id",), private=True),
     "favorite_membership": _Read(
         "/x/v3/fav/folder/created/list-all", ("up_mid", "rid", "type"), private=True
     ),
@@ -55,7 +56,17 @@ _ROUTES = {
     ),
     "search": _Read(
         "/x/web-interface/wbi/search/type",
-        ("search_type", "keyword", "order", "page", "page_size"),
+        (
+            "search_type",
+            "keyword",
+            "order",
+            "page",
+            "page_size",
+            "duration",
+            "tids",
+            "pubtime_begin_s",
+            "pubtime_end_s",
+        ),
         signed=True,
     ),
     "uploads": _Read("/x/space/wbi/arc/search", ("mid", "ps", "pn", "order"), signed=True),
@@ -184,7 +195,7 @@ class Api:
         return self._network.pool()
 
     async def detail(self, url: str, *, include_cover: bool = False) -> dict:
-        with track_expiry(self._cookies, self._on_expired):
+        with diagnostics.endpoint("video_view"), track_expiry(self._cookies, self._on_expired):
             if include_cover:
                 return await self._network._view(
                     url, cookies=self._cookies, include_ids=True, include_cover=True
@@ -211,7 +222,7 @@ class Api:
                 self._key = wbi.mixin(_data(nav, key_lookup=True))
             url += "?" + wbi.sign(fields, self._key)
         diagnostics.stage(endpoint)
-        with track_expiry(cookies, self._on_expired):
+        with diagnostics.endpoint(endpoint), track_expiry(cookies, self._on_expired):
             content = await self._network._read(
                 url, params=None if route.signed else fields, cookies=cookies
             )
@@ -224,7 +235,11 @@ class Api:
             return None
         suffix = "@960w.webp" if large else "@320w_180h_1c.webp"
         limit = 1024 * 1024 if large else 256 * 1024
-        async with self._network._open("GET", address + suffix, timeout=7) as response:
+        with diagnostics.endpoint("covers"):
+            return await self._cover_bytes(address + suffix, limit)
+
+    async def _cover_bytes(self, url: str, limit: int) -> bytes | None:
+        async with self._network._open("GET", url, timeout=7) as response:
             if response.status_code != 200:
                 return None
             body = bytearray()

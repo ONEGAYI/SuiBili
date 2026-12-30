@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { change, intersect, paint, range, type RowBounds } from './selection'
+import { change, intersect, paint, paintTarget, range, type RowBounds } from './selection'
 
 interface Gesture {
   kind: 'paint' | 'box'
@@ -15,7 +15,8 @@ interface Gesture {
   raf: number
 }
 
-export function usePicker(ids: string[], picked: Set<string>, update: (ids: Set<string>) => void, stride?:number) {
+export function usePicker(ids: string[], picked: Set<string>, update: (ids: Set<string>) => void,
+  stride?:number, holdRows?: (base: Set<string> | undefined) => void) {
   const list = useRef<HTMLDivElement>(null)
   const drag = useRef<Gesture | null>(null)
   const anchor = useRef('')
@@ -45,6 +46,7 @@ export function usePicker(ids: string[], picked: Set<string>, update: (ids: Set<
     if (!g) return
     cancelAnimationFrame(g.raf)
     drag.current = null
+    holdRows?.(undefined)
     setRect(undefined)
     if (list.current?.hasPointerCapture(g.pointer)) list.current.releasePointerCapture(g.pointer)
     if (cancel) update(g.base)
@@ -64,8 +66,7 @@ export function usePicker(ids: string[], picked: Set<string>, update: (ids: Set<
     const bounds = area.getBoundingClientRect()
     const y = Math.min(area.scrollHeight, Math.max(0, g.currentY - bounds.top + area.scrollTop))
     if (g.kind === 'paint') {
-      const to = g.rows.find(row => y < row.bottom) ?? g.rows.at(-1)!
-      update(paint(g.base, ids, g.start, to.id))
+      update(paint(g.base, ids, g.start, paintTarget(g.rows, g.y, y)))
     } else {
       const x = Math.min(area.clientWidth - 1, Math.max(0, g.currentX - bounds.left))
       if (Math.abs(x - g.x) + Math.abs(y - g.y) < 4) {
@@ -133,6 +134,7 @@ export function usePicker(ids: string[], picked: Set<string>, update: (ids: Set<
     }
     area.setPointerCapture(e.pointerId)
     drag.current = g
+    holdRows?.(picked)
     if (!box) draw(g)
     g.raf = requestAnimationFrame(() => scroll(g))
   }

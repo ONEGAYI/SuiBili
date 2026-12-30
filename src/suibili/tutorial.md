@@ -20,8 +20,9 @@ suibili read $url --limit 6
 | 为笔记另做 HTML 精排阅读版（可选） | `suibili help layout` |
 | 安装、升级、启动与自检 | `suibili help install` |
 | 扫码、找回观看位置、稍后再看、收藏 | `suibili help account` |
-| AI 整理收藏、打开审批台、批量确认 | `suibili help favorites` |
-| 读字幕、翻页、搜索视频、查评论和弹幕 | `suibili help reading` |
+| AI 整理收藏、打开审批台、一次确认 | `suibili help favorites` |
+| 跨历史、公开收藏和稍后再看找视频，按 UP 主或发布时间筛选 | `suibili help search` |
+| 读字幕、翻页、查评论和弹幕 | `suibili help reading` |
 | 让助手看编号封面拼图，挑一张放大 | `suibili help covers` |
 | 智能选帧、定点截图、核词、音频和短片 | `suibili help media` |
 | 手写批注、离线查笔记、恢复索引 | `suibili help notes` |
@@ -49,7 +50,7 @@ suibili help workflow --export ".\图文笔记工作流.md"
 
 ### 1. 先确认视频和覆盖范围
 
-有链接就直接用。只有用户要求从个人列表找视频时，才调用 `bili_list`。历史页码不明时不要猜 P1。用 `bili_video` 或 `bili_extract` 核对 BV、页号、CID、标题和时长；若历史的 CID 与当前分 P 不一致，先解决差异。
+有链接就直接用。只有用户要求从个人列表找视频时，才用 `bili_list` 浏览或用 `bili_search` 指定个人范围。历史页码不明时不要猜 P1。用 `bili_video` 或 `bili_extract` 核对 BV、页号、CID、标题和时长；若历史的 CID 与当前分 P 不一致，先解决差异。
 
 先用 `bili_extract(url=…, mode="overview")` 看章节、摘要和抽样字幕，再用 `mode="page"` 连续读，保留筛选条件，传 `next_cursor` 到下一次的 `cursor`，直至为空。不要把概览当全片。只处理片段时标出范围；图文笔记每份最多 10 分钟，长课分段做。需要登录时只在获准后加 `account=true`，并贯穿取材、保存、查找。
 
@@ -94,7 +95,7 @@ suibili note $url --duration-ms 180000 `
   --point "134000=观察远山边缘｜远处线条变淡，近处松枝清晰。"
 ```
 
-**不要先导出空白草稿再指望第二次覆盖**。同一账号分区、BV、P、CID 和时间区间已有笔记时，`created=false` 表示复用原件。预览应当用 `bili_media`，等解读齐了再交给 `bili_note`。
+**同一段视频想再做一版**？给 `bili_note` 加 `new_version=true`，或在 `suibili note` 后加 `--new-version`。默认不覆盖已有笔记。`revision` 是版本号，从 1 开始。`created=false` 表示返回原件，本次新输入没有写入，请看 `message`；要预览画面可先用 `bili_media`。
 
 ### 4. 交付前检验
 
@@ -171,15 +172,32 @@ uv run --frozen pytest -q
 
 Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili desk shortcuts` 创建开始菜单。界面不依赖代码仓库或 Agent 客户端。先用 `suibili desk sample` 体验模拟收藏，不需要登录。
 
-本人登录后，`suibili desk preview` 可查看真实收藏。仅在用户要求时读取个人列表。查看收藏夹只需 `favorites` 权限；允许 AI 提交整理建议时，再授予 `favorite_proposals`。
+本人登录后，`suibili desk preview` 先列目录，点开某个夹才读取其中的视频。仅在用户要求时读取个人列表。查看收藏夹只需 `favorites` 权限；允许 AI 提交整理建议时，再授予 `favorite_proposals`。
 
 调用 `bili_list(source="favorites")` 即可查看每个收藏夹的 `media_id`、`title`、`media_count` 和 `visibility`。`public` 表示公开，`private` 表示私密，`null` 表示无法判断。指定 `target=media_id` 时返回夹内视频，不含收藏夹的可见性。续页时原样传回 `next_cursor`。
 
-- 用 `bili_fav_propose(changes=[...])` 投递 1–20 个不同 BV 的建议。每项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove 只需 source。夹号为 media_id。
-- `invalid_candidate=true` 的视频可另组一批 cleanup，只需 source。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
-- 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)`，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
-- 看封面、标题和去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。点「确认执行」后，系统窗口只为本批勾选项请求一次写入许可。取消可继续改选，关窗不会批准。开始菜单「04 真实提案核对（禁写）」仍只供查看和拒绝。
+- 用一次 `bili_fav_propose(changes=[...])` 提交整张清单，视频和收藏夹操作可以混合。视频项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove / cleanup 只需 source。夹号为 media_id。不要按读取页数拆开投递。
+- 只有 `invalid_candidate=true` 的视频才可提议 cleanup。同一视频在多个夹中失效时，分别列出来源夹。不要仅凭标题或读取失败推断失效。
+- 关窗不会丢掉草稿。同一账号可保留多份，没有核对倒计时。用 `bili_fav_status(plan_id=...)` 按编号回查。
+- 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)` 重开原单，恢复仍匹配的勾选，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
+- 左侧可任选操作或目标收藏夹，切换标签页时保留勾选。Ctrl+A、拖选和反选只改变当前列表。点「已勾选」查看所有选择。点「确认执行」后，系统窗口为所有标签页的勾选项请求一次写入许可。取消可继续改选，关窗不会批准。开始菜单「04 真实提案核对（禁写）」仍只供查看和拒绝。
 - 移动直接调用 B 站原生移动接口。回读时只有目标夹已有、原夹已无才算移动成功。两边都有会显示「仅完成复制」（copied）。若结果是 partial 或 uncertain，请先核对两边的收藏，不要重复提交。移除不保证能恢复。
+
+### 给收藏夹改名、删除收藏夹
+
+先核对本人普通收藏夹的夹号与公开性。按用户指定范围办理，例如“只改公开夹”时跳过私密和未知夹。在同一份清单中给一个夹改名、删除另一个夹，例如（请替换示例夹号）：
+
+```json
+{"changes":[
+  {"action":"rename_folder","source":123,"new_title":"城市漫游","reason":"按主题命名"},
+  {"action":"delete_folder","source":456,"reason":"不再保留旧清单"}
+]}
+```
+
+- 改名会保留原简介、封面和公开性，名称最长 20 个字符。
+- 空夹和非空夹都可提议删除。点「查看内容」按标题、UP 主、BV 号搜索和翻页。筛选只影响查看，删除范围是整个夹。若同时勾选了移出该夹的视频，先移出，再删除夹及其中剩余的收藏关系。作品本身和其他夹中的收藏不会删除，审批台无法撤销删夹。
+
+已经移走、已在目标夹等过时建议会单独标出，不影响核对其他独立项目。执行前会核对当前收藏关系和失效标记，删除整夹还会比对夹内资源编号。不要同时在别处编辑这些夹。遇到限流且窗口明确提示未写入时，稍后点「重新核对」继续原单，仍需本人确认。若已发出写入请求，先查结果，不要自动重试。
 
 ## account · 从观看位置接着读
 
@@ -210,7 +228,9 @@ $folders.items | Format-Table title,media_id,visibility,media_count
 suibili list favorites --target 123456
 ```
 
-个人列表必须登录。内容请求默认匿名，按需使用 `--account`。列表游标绑定当前会话和来源；保持页大小和目标不变，切换账号或票据轮换后从第一页开始。CLI 按需检查续期，MCP 不负责登录、刷新或注销。`suibili logout` 删除本机登录态，不撤销其他设备的会话，也不删除已存文件。
+个人列表必须登录。`--limit` 是这次要读的条数，例如 `suibili list favorites --target 123456 --limit 75` 会自动翻页。原样传回 `next_cursor` 能接着读，可以调整条数。遇到 `partial_error=RATE_LIMITED` 时，保留这次已读的 `items`，等限流解除后再接着读，不要马上重试。
+
+列表游标绑定当前会话、来源和目标；切换账号或票据轮换后从第一页开始。内容请求默认匿名，按需使用 `--account`。CLI 按需检查续期，MCP 不负责登录、刷新或注销。`suibili logout` 删除本机登录态，不撤销其他设备的会话，也不删除已存文件。
 
 ## reading · 翻字幕、找视频和看讨论
 
@@ -228,7 +248,7 @@ suibili danmaku $url --at-ms 30000
 
 支持 BV 号、av 号、HTTPS 视频链接、b23.tv 短链。多分 P 请用带 `?p=` 的原链接。`video` 返回标题、分集、CID 和时长。`read` 默认返回概览、等距字幕样本以及可用的章节和平台摘要。连续阅读用 `--mode page`，可用 `--lang` 指定轨道。`--window-ms` 是中心点前后各自的毫秒数。热评用 `--sort hot`，首屏置顶在 `pinned`。
 
-有 `next_cursor` 就沿用条件并传 `--cursor`，没有则已读完。原片字幕内查词用 `read --query`；在站内找视频用 `search`；在本机多份笔记里跨句定位用 `find`。
+有 `next_cursor` 就沿用条件并传 `--cursor`，没有则已读完。同一 MCP 会话连续翻字幕或弹幕时，会短时复用已读内容。原片字幕内查词用 `read --query`；在站内找视频用 `search`；在本机多份笔记里跨句定位用 `find`。
 
 | subtitle_status | 如何处理 |
 | --- | --- |
@@ -237,12 +257,64 @@ suibili danmaku $url --at-ms 30000
 | login_required | 未确认是否有字幕；检查账号和本次请求是否使用登录态 |
 | forbidden / rate_limited / unavailable | 无权、限流或暂不可用，不要据此触发转写 |
 
+## search · 按范围和 UP 主找视频
+
+“有个讲手机的视频，我忘记收藏了还是放进了稍后再看。” 让助手一次查两处：
+
+```json
+{"scopes":["favorites","toview"],"query":"手机"}
+```
+
+`bili_search` 的 `scopes` 选**在哪里搜**，`uploader_ids` 选**谁发的**。多处取并集，多位 UP 主命中其一即可；不同条件需要同时满足。省略 `scopes` 默认查全站。只选个人范围时，关键词不会发往全站搜索。只有用户要求时才查个人范围；分别需要同名权限。
+
+| 想找什么 | 传给 `bili_search` |
+| --- | --- |
+| 我看过的某位 UP 主的作品，最近看的在前 | `{"scopes":["history"],"uploader_ids":[163637592],"sort":"watched_at"}` |
+| 去两个公开夹查摄影（换成自己的夹号） | `{"scopes":["favorites"],"folder_ids":[101,205],"query":"摄影"}` |
+| 热门榜中与摄影相关的视频 | `{"scopes":["popular"],"query":"摄影"}` |
+| 某位 UP 主的投稿中与手机有关的视频 | `{"scopes":["site"],"uploader_ids":[163637592],"query":"手机"}` |
+
+只知道昵称时，可用 `bili_search_uploaders(query="老师好我叫何同学")` **公开查找**候选，核对身份后把 `uploader_id` 放进列表。不要擅自将个人列表里的搜索词交给公开接口。查历史时已知 UID 可直接筛，无需查投稿。
+
+- `favorites` 只搜索当前账号目录中可确认公开的收藏夹。用 `bili_list(source="favorites")` 找 `media_id`。`folder_ids` 只作用于收藏；包含私密、未知或不属于当前目录的夹号时，该范围返回 `ACCESS_DENIED`。
+- `site` 不指定作者时由 B 站搜索，必须给关键词，标签或简介也可能命中。指定作者时从投稿中查找。投稿、热门和个人列表按已有标题、分集名、昵称、标签和简介做本地文字匹配，不逐条调详情。搜字幕内容看 `reading`，跨本地笔记搜看 `notes`。
+- 需要标签、简介、视频标记、作者头像链接时用 `include` 选择 `tags / description / flags / uploader_avatar`。`favorite_count` 是全站收藏数，不代表你已收藏。上游没给的字段为 `null`。
+
+### 组合全站筛选
+
+例如查 2024 年数码区的摄影视频，时长 10 到 30 分钟、播放量从高到低：
+
+```json
+{
+  "scopes": ["site"],
+  "query": "摄影",
+  "category_id": 95,
+  "duration": "10_to_30m",
+  "published_from": "2024-01-01T00:00:00+08:00",
+  "published_before": "2025-01-01T00:00:00+08:00",
+  "sort": "views",
+  "include": ["tags", "description"]
+}
+```
+
+发布时间用带时区的 ISO 8601 整秒，包含起点、不含终点，返回的 `published_at` 是 Unix 秒。`duration` 可选 `under_10m / 10_to_30m / 30_to_60m / over_60m`，本地以 10、30、60 分钟为下一档的起点。仅全站关键词搜索支持 `relevance / views / published_at / danmaku / favorite_count` 排序，单个作者的投稿可用 `published_at`，单查历史可用 `watched_at`。多范围请省略 `sort`：每处保留原顺序，交替取结果，不比较不同来源的相关性分数。
+
+### 续查和判断结果
+
+`limit` 是希望拿到的不同 BV 数，默认 10。查看每条的 `matches` 了解命中字段、具体分 P 和夹号。回到历史位置时用那条命中的 `url` 和 `cid`。同一视频在下一页又有命中，按 `match_updates` 中的 BV 追加记录，不重复计算视频数。
+
+`coverage` 按范围列出已检查行数 `scanned`、命中行数 `matched`、是否读完 `complete` 和错误。行数包含已读但尚未显示的匹配项，不是不同 BV 数。`reported_total` 是上游报告值，可能含课堂等非视频卡片。某条记录缺少作者 UID 时会计入 `unknown_uploader_count`。整路读完却都缺筛选所需字段时，看 `unavailable_filters`，不要把无法判断当作没有结果。
+
+有 `next_cursor` 时，在同一 MCP 实例沿用查询条件，把最新的续点原样传给 `cursor`，可以调整 `limit`。遇到 `RATE_LIMITED` 先停，保留已得到的记录，恢复后再续查。切换账号、权限变更或游标失效后重新开始。`bili_list` 主动浏览会刷新已读资料；范围搜索会在内存中复用近期读页。
+
+兼容旧调用：仅给 `query` 或使用 `source="search" / "uploads" / "popular"` 和旧 `uid` 时仍返回原格式。要看新字段请显式传 `scopes` 或使用新筛选参数，不要与旧选择器混用。CLI 仍可用 `search`、`uploads` 和 `popular`。
+
 ## covers · 按封面找视频
 
 可以直接问助手：「帮我搜几期天文入门课，先看封面，找出有星图的那一期。」搜索只返回链接；需要看图时，再按 BV 号取封面，不必下载视频。
 
-1. 用 `bili_search(query="天文入门", limit=9)` 获取候选。搜索、热门、UP 主投稿、`bili_video` 以及 `bili_list` 的视频条目默认带 `cover_url`，无可用静态封面时为 `null`。CLI 的相应命令也有此字段。个人列表仍需对应授权；`include_cover=true` 可额外取静态封面键。
-2. 用 `bili_covers(bvids=["BV0123456789", "BVabcdefghij"])`（示意 BV 号）查看 1–9 张封面，需要 `media` 权限。多张时按输入顺序从 1 编号，拼图从左到右、从上到下。按 `items` 中的 `index` 和 `bvid` 对照；`status` 不是 `ok` 时不参考该格，后续编号不变。
+1. 用 `bili_search(query="天文入门")` 获取候选。搜索、热门、UP 主投稿、`bili_video` 以及 `bili_list` 的视频条目默认带 `cover_url`，无可用静态封面时为 `null`。CLI 的相应命令也有此字段。个人列表仍需对应授权；`include_cover=true` 可额外取静态封面键。
+2. 一次把所有候选的 BV 号传给 `bili_covers(bvids=[...])`，需要 `media` 权限。多张时按输入顺序从 1 编号，每张拼图最多 9 格。例如 10 张可用封面会返回两张图，第二张从 10 接着编号。用 `items` 的 `index` 和 `bvid` 对照；`status` 不是 `ok` 时不参考该格，后续编号不变。超过 9 项时，`sheets` 按图片返回顺序标明首尾编号；整张图都无可用封面时略过该图。
 3. 只传一个 BV 号可看一张更清晰的封面。工具通过 MCP 图片内容直接返回 JPEG；宿主不支持图片时可参考文字里的链接。如果整组都无法取图，只返回文字和状态。
 
 封面按整条视频提供，不是某一分 P 的截图。封面文字是第三方资料；判断正片内容请结合字幕或 `bili_media` 取帧。
@@ -275,17 +347,23 @@ suibili media $url --mode clip --start-ms 12000 --duration-ms 8000
 ```powershell
 $url = Read-Host "粘贴视频链接"
 $lib = Join-Path $HOME "SuiBili-Notes"
-suibili note $url --library $lib --frames --count 8
-suibili find "空气透视" --library $lib
+suibili note $url --library $lib --duration-ms 180000 --frames --count 8
+# 保留原有笔记，再保存一版
+suibili note $url --library $lib --duration-ms 180000 --new-version --lead "从色彩和景深理解空气透视"
+$hits = suibili find "空气透视" --library $lib --limit 10 | ConvertFrom-Json
+$hits.items
+if ($hits.has_more) {
+    suibili find "空气透视" --library $lib --cursor $hits.next_cursor
+}
 suibili reindex --library $lib
 ```
 
 只要文字就不传 `--frames`。纯文字默认读到片尾；有图或申请转写回退时从起点起默认且最多 10 分钟。长视频用 `--start-ms`、`--duration-ms` 按章节分段，每段用原片绝对时间。图文解读选好时刻后用 `--at-ms`，不要与 `--frames` 或 `--count` 混用；`--lead` 限 1024 字符，`--point` 可传 50 条，短标题限 32 字符。
 
-三个命令要选同一目录、同一分区。默认在 SuiBili 数据目录的 `notes` 下；`--library` 是 CLI 专用的绝对目录，不要把共享磁盘根或外部笔记库当作临时目录。使用账号时三条命令都加 `--account`。匿名检索不能代替账号检索。
+保存、查找和重建索引要用同一目录、同一分区。默认在 SuiBili 数据目录的 `notes` 下；`--library` 是 CLI 专用的绝对目录，不要把共享磁盘根或外部笔记库当作临时目录。使用账号时都加 `--account`。匿名检索不能代替账号检索。
 
 - 阅读和分享：将 `note.md` 和 `images/` 一起复制。点击时间或图片跳回原分 P；链接按秒向下取整，标签保留毫秒。笔记、原图和索引是可读本地文件，分享前检查内容。
-- 查找：`find` 在所选分区离线检索，支持单字、双字、跨相邻字幕的短语，统一宽窄、大小写并忽略空白；不是同义词搜索。查询 1–128 字符，`--limit` 为 1–50。字幕、OCR、批注、标题和手写内容分开返回。结果时间是命中字幕的起点、截图或批注的时刻；无锚点的文字回到片段起点。
+- 查找：`find` 在所选分区离线检索，支持单字、双字、跨相邻字幕的短语，统一宽窄、大小写并忽略空白；不是同义词搜索。查询 1–128 字符，`--limit` 指定本次条数，默认 10。MCP 使用 `bili_find(query=…, cursor=…)` 接着查；`has_more` 为真时传上次的 `next_cursor`。更换查询、切换分区或索引更新后从头查。字幕、OCR、批注、标题和手写内容分开返回。结果时间是命中字幕的起点、截图或批注的时刻；无锚点的文字回到片段起点。
 - 手改：保留原始时间链接，在对应句末追加文字后运行 `reindex`。恢复时保留整个原名目录，包括 `source.json`；索引可重建。只识别 SuiBili 导出格式，不扫描外部 Markdown 库。
 - 恢复：`indexed=false` 表示笔记已保存，但索引写入失败。先检查 `index_error`，不要重下视频。重建失败时保留旧索引。账号退出或已知过期时，先重新登录，再查对应分区。
 
@@ -359,9 +437,9 @@ args = ["--access", "media,notes"]
 | 操作 | 工具 | 授权 |
 | --- | --- | --- |
 | 读本教程、检查本地状态与工具 | bili_help、bili_status、bili_doctor | 不需要额外授权 |
-| 匿名元数据、站内搜索、热门、UP 主投稿 | bili_video、bili_search | 不需要额外授权 |
+| 匿名元数据、站内搜索、热门、UP 主候选和投稿 | bili_video、bili_search、bili_search_uploaders | 不需要额外授权 |
 | 分 P 字幕、章节、评论、弹幕 | bili_extract、bili_comments、bili_danmaku | 公开内容默认可读；支持账号的工具传 account=true 时另需 content |
-| 观看历史、稍后再看、收藏 | bili_list | 分别为 history、toview、favorites |
+| 观看历史、稍后再看、收藏 | bili_list、bili_search 的个人范围 | 分别为 history、toview、favorites |
 | 投递、重开审批台、查询本地收藏提案 | bili_fav_propose、bili_fav_open、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
 | 封面拼图、视频帧、音轨和短片 | bili_covers、bili_media | media |
 | 本地转写 | bili_transcribe | asr |
@@ -381,7 +459,18 @@ $err
 if ($err) { suibili logs --request-id $err[0].request_id }
 ```
 
-`stage` 表示出错步骤，`reason` 给细分原因，`http_status` 和 `api_code` 仅在收到对应响应时有值。日志默认查 30 条，最多 500 条。按本地日历保留当天和前六天的 `logs/suibili-YYYY-MM-DD.jsonl`，下次写入或查询时清理。CLI 与 MCP 共享脱敏日志，不记录原始响应、二维码、票据、标题或字幕正文。
+`stage` 表示出错步骤，`reason` 给细分原因，`http_status` 和 `api_code` 仅在收到对应响应时有值。日志默认查 30 条，最多 500 条。按本地日历保留当天和前六天的 `logs/suibili-YYYY-MM-DD.jsonl`，下次写入或查询时清理。CLI、MCP 与审批台共享脱敏日志，不记录原始响应、二维码、票据、视频或收藏夹名称、字幕正文。
+
+**审批台提示“暂时无法核对”时**，把以下示例换成窗口里的 8 位提案编号。查询只读本机日志，不会重新提交或执行提案。
+
+```powershell
+suibili logs --plan A1B2C3D4 --level error
+```
+
+- 先看 `propose` 或 `open_proposal` 的结束记录。`window=requested` 表示已请求打开，不等于核对成功；`unavailable` 时原单仍在，检查桌面依赖后重开原单。
+- 审批台的 `operation` 中，`review_open` 是打开核对单，`review_covers` 是加载封面，`review_execute` 是确认与执行。`phase` 区分核对（review）、执行前复核（recheck）、写入（write）和回读（readback）。
+- `requests` 按接口统计这次操作的请求次数，`method` 和 `endpoint` 只显示方法和固定路径或资源类别。例如 `GET /x/v3/fav/resource/list` 是读取夹内视频，`favorite_ids` 是读取索引，`favorite_membership` 是逐条核对归属。`RATE_LIMITED` 时先停止；`retry_after_sec` 只记录服务端明确给出的等待秒数，空值不代表可以立即重试。
+- `writes_started` 只统计本次操作已交给网络层的写请求。核对时为 0，表示这次还没发起写入；非零也不等于成功。回读失败时按原单查结果，切勿重发。完整提案编号不会写入日志。
 
 | 现象或代码 | 处理 |
 | --- | --- |

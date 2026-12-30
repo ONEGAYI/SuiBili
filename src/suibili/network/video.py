@@ -84,6 +84,8 @@ def metadata(
         diagnostics.api_code(payload["code"])
         if payload["code"] in {-352, -412, -509}:
             raise SuiError("RATE_LIMITED")
+        if payload["code"] in {-403, 403}:
+            raise SuiError("ACCESS_DENIED")
         if payload["code"] == -101 and session_sent:
             raise SuiError("SESSION_EXPIRED")
         if payload["code"] != 0:

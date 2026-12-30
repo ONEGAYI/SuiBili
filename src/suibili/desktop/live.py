@@ -4,11 +4,13 @@ import asyncio
 import base64
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Lock, Thread
 
 from PIL import Image
 
+from suibili import app, diagnostics
 from suibili.contracts import SuiError
 from suibili.covers import fetch_image
 from suibili.network import Api, Network
@@ -33,8 +35,46 @@ async def thumbnail(network, key):
         )
 
 
+async def _page(call, args):
+    try:
+        reply = await call("bili_list", args)
+    except SuiError:
+        raise
+    except Exception:
+        # Transport failures can include private request text. Keep the cursor for a retry.
+        raise SuiError("NETWORK_ERROR") from None
+    data = reply.structuredContent
+    if reply.isError or not data or data.get("error"):
+        raise SuiError((data or {}).get("error", "BAD_RESPONSE"))
+    if data.get("next_cursor") and data["next_cursor"] == args.get("cursor"):
+        raise SuiError("BAD_RESPONSE")
+    return data
+
+
+@dataclass
+class _Folder:
+    media_id: int
+    title: str
+    count: int | None
+    visibility: str | None
+    cursor: str | None = None
+    state: str = "unread"
+    error: str = ""
+
+    def view(self):
+        # Neither media IDs nor continuation tokens belong in the browser.
+        return dict(
+            title=self.title,
+            count=self.count,
+            visibility=self.visibility,
+            state=self.state,
+            error=self.error,
+        )
+
+
 class Feed:
     def __init__(self):
+        self.plan_id = None
         self.folders = []
         self.rows = []
         self.keys = {}
@@ -44,51 +84,106 @@ class Feed:
         self.stopped = Event()
         self.rate_limited = False
         self.lock = Lock()
+        self._guard = Lock()
+        self._loop = None
+        self._wake = asyncio.Event()
+        self._serial = 0
+        self._active = None
 
     async def collect(self, call, pause=0.55):
-        async def pages(**options):
-            cursor = None
-            while not self.stopped.is_set() and not self.rate_limited:
-                args = {"source": "favorites", "limit": 30, **options}
-                if cursor is not None:
-                    args["cursor"] = cursor
-                reply = await call("bili_list", args)
-                data = reply.structuredContent
-                if reply.isError or not data or data.get("error"):
-                    raise SuiError((data or {}).get("error", "BAD_RESPONSE"))
-                yield data["items"]
-                cursor = data["next_cursor"]
-                if not cursor:
-                    return
-                await asyncio.sleep(pause)
-
+        """Read the folder directory only. A directory entry is not consent to open it."""
+        args = {"source": "favorites", "limit": 30}
         pending = []
-        async for group in pages():
-            pending.extend(group)
-        self.folders = [{"title": f["title"], "count": f["media_count"]} for f in pending]
-        for slot, folder in enumerate(pending):
-            if self.stopped.is_set() or self.rate_limited:
+        while not self.stopped.is_set():
+            data = await _page(call, args)
+            pending.extend(data["items"])
+            if data.get("partial_error"):
+                self.error = SuiError(data["partial_error"]).code
+                self.rate_limited = self.error == "RATE_LIMITED"
                 break
+            if not data["next_cursor"]:
+                break
+            args = {**args, "cursor": data["next_cursor"]}
             await asyncio.sleep(pause)
-            async for page in pages(target=folder["media_id"], include_cover=True):
-                for video in page:
-                    rid = str(len(self.rows))
-                    self.keys[rid] = video.get("cover_key")
-                    self.rows.append(
-                        dict(
-                            id=rid,
-                            folder=slot,
-                            title=video["title"] or "未命名视频",
-                            uploader=video["uploader"],
-                            time=duration(video["duration_sec"]),
-                            available=bool(video["bvid"]),
-                            invalid=video.get("invalid_candidate") is True,
-                            bvid=video["bvid"],
-                        )
-                    )
-        if self.rate_limited:
-            raise SuiError("RATE_LIMITED")
-        self.finished = True
+        with self._guard:
+            self.folders = [
+                _Folder(f["media_id"], f["title"], f["media_count"], f.get("visibility"))
+                for f in pending
+            ]
+            self.finished = True
+
+    def _append(self, slot, data):
+        folder = self.folders[slot]
+        for video in data["items"]:
+            rid = str(len(self.rows))
+            self.keys[rid] = video.get("cover_key")
+            self.rows.append(
+                dict(
+                    id=rid,
+                    folder=slot,
+                    title=video["title"] or "未命名视频",
+                    uploader=video["uploader"],
+                    time=duration(video["duration_sec"]),
+                    available=bool(video["bvid"]),
+                    invalid=video.get("invalid_candidate") is True,
+                    bvid=video["bvid"],
+                )
+            )
+        folder.cursor = data["next_cursor"]
+        if not folder.cursor:
+            folder.state = "complete"
+            self._active = None
+
+    def _fail(self, code):
+        if code == "RATE_LIMITED":
+            self.error = code
+            self.rate_limited = True
+        if self._active is not None:
+            folder = self.folders[self._active]
+            folder.state, folder.error = "failed", code
+            self._active = None
+
+    async def _load_page(self, call, slot, serial):
+        folder = self.folders[slot]
+        args = dict(source="favorites", target=folder.media_id, limit=20, include_cover=True)
+        if folder.cursor:
+            args["cursor"] = folder.cursor
+        try:
+            data = await _page(call, args)
+            error = data.get("partial_error")
+        except SuiError as exc:
+            data, error = None, exc.code
+        with self._guard:
+            # Discard late pages after a pause, switch or close. Throttling is global.
+            current = serial == self._serial and not self.stopped.is_set()
+            if current and data:
+                self._append(slot, data)
+            if error and (current or error == "RATE_LIMITED"):
+                self._fail(SuiError(error).code)
+
+    async def serve(self, call, pause=0.55):
+        """Keep a single stdio session; sleep between explicit folder requests."""
+        self._loop = asyncio.get_running_loop()
+        await self.collect(call, pause=0)  # Directory continuations come from the MCP cache.
+        while not self.stopped.is_set():
+            await self._wake.wait()
+            self._wake.clear()
+            while not self.stopped.is_set():
+                with self._guard:
+                    slot, serial = self._active, self._serial
+                    if slot is None:
+                        break
+                    if self.rate_limited:
+                        self._fail("RATE_LIMITED")
+                        break
+                await self._load_page(call, slot, serial)
+                if self._active is not None:
+                    await asyncio.sleep(pause)
+
+    def close(self):
+        self.stopped.set()
+        if self._loop and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._wake.set)
 
     async def read(self):
         from mcp import ClientSession, StdioServerParameters
@@ -106,20 +201,59 @@ class Feed:
             async with stdio_client(params) as (rd, wr), ClientSession(rd, wr) as client:
                 await client.initialize()
                 try:
-                    await self.collect(client.call_tool)
+                    await self.serve(client.call_tool)
                 except SuiError as exc:
                     self.error = exc.code
                     self.rate_limited = exc.code == "RATE_LIMITED"
         except Exception:
             self.error = self.error or "NETWORK_ERROR"
         finally:
-            self.finished = True
+            with self._guard:
+                self.stopped.set()
+                if self._active is not None:
+                    self._fail(self.error or "NETWORK_ERROR")
+                self.finished = True
 
-    def favorites(self, offset):
-        if type(offset) is not int or not 0 <= offset <= len(self.rows):
-            raise ValueError("INVALID_CURSOR")
-        done = self.finished
-        return dict(folders=self.folders, rows=self.rows[offset:], done=done, error=self.error)
+    def _select(self, request):
+        if not isinstance(request, dict) or "slot" not in request or "serial" not in request:
+            raise ValueError("INVALID_REQUEST")
+        slot, serial = request["slot"], request["serial"]
+        if type(serial) is not int or (
+            slot is not None and (type(slot) is not int or not 0 <= slot < len(self.folders))
+        ):
+            raise ValueError("INVALID_REQUEST")
+        # pywebview bridge calls can arrive from different threads, out of order.
+        if serial <= self._serial or self.stopped.is_set():
+            return
+        self._serial = serial
+        if self._active is not None:
+            self.folders[self._active].state = "paused"
+            self._active = None
+        if slot is None or self.folders[slot].state == "complete":
+            return
+        folder = self.folders[slot]
+        if self.rate_limited or folder.error:
+            if request.get("retry") is not True:
+                return
+            self.rate_limited = False
+            self.error = ""
+            folder.error = ""
+        self._active = slot
+        folder.state = "reading"
+        self._loop.call_soon_threadsafe(self._wake.set)
+
+    def favorites(self, offset, request=None):
+        with self._guard:
+            if type(offset) is not int or not 0 <= offset <= len(self.rows):
+                raise ValueError("INVALID_CURSOR")
+            if request is not None:
+                self._select(request)
+            return dict(
+                folders=[f.view() for f in self.folders],
+                rows=self.rows[offset:],
+                done=self.finished and self._active is None,
+                error=self.error,
+            )
 
     async def _images(self, ids):
         limit = asyncio.Semaphore(4)
@@ -145,7 +279,15 @@ class Feed:
         ids = [i for i in ids if isinstance(i, str) and i in self.keys]
         with self.lock:
             if any(self.keys[i] and self.keys[i] not in self.cache for i in ids):
-                asyncio.run(self._images(ids))
+                if self.plan_id:
+                    with diagnostics.approval(app.home(), "review_covers", self.plan_id) as trace:
+                        asyncio.run(self._images(ids))
+                        if trace.failures:
+                            trace.code = (
+                                "RATE_LIMITED" if self.rate_limited else next(iter(trace.failures))
+                            )
+                else:
+                    asyncio.run(self._images(ids))
             return {i: self.cache.get(self.keys[i]) for i in ids}
 
 
@@ -154,7 +296,7 @@ def preview_window(feed):
 
     win = shell("SuiBili  ·  真实收藏 / 只读")
     win.expose(feed.favorites, feed.covers)
-    win.events.closing += feed.stopped.set
+    win.events.closing += feed.close
     return win
 
 

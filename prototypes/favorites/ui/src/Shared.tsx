@@ -6,19 +6,20 @@ import type { Active, Choice } from './model'
 import { counts } from './model'
 import { change, type PickMode } from './selection'
 
-export function SelectionBar({ids,picked,update,children,disabled=false}:{
-  ids:string[];picked:Set<string>;update:(next:Set<string>)=>void;children:React.ReactNode;disabled?:boolean
+export function SelectionBar({ids,picked,update,children,disabled=false,globalCount=false}:{
+  ids:string[];picked:Set<string>;update:(next:Set<string>)=>void;children:React.ReactNode;disabled?:boolean;globalCount?:boolean
 }) {
   const n=ids.filter(id=>picked.has(id)).length
+  const total=globalCount?picked.size:n
   const select=(mode:PickMode)=>update(change(picked,ids,mode))
   const blocked=disabled||!ids.length
-  return <div className={'tools '+(n?'active':'')} role="toolbar" aria-label="批量选择当前列表">
+  return <div className={'tools '+(total?'active':'')} role="toolbar" aria-label="选择当前列表">
     <Tick id="all" label="全选或取消当前结果" on={n>0 && n===ids.length}
       mixed={n>0 && n<ids.length} disabled={blocked} click={()=>select(n===ids.length?'clear':'all')}/>
-    <button disabled={blocked} id="select-all" onClick={()=>select('all')}>全选</button>
+    <button disabled={blocked} id="select-all" onClick={()=>select('all')}>{globalCount?'全选本页':'全选'}</button>
     <button disabled={blocked} id="invert" onClick={()=>select('invert')}>反选</button>
     <button disabled={disabled||!n} id="clear" onClick={()=>select('clear')}>取消选择</button>
-    <span className="picked-count" id="picked" aria-live="polite" data-count={n}>已选 {n} 项</span>
+    <span className="picked-count" id="picked" aria-live="polite" data-count={total}>{globalCount?'共选':'已选'} {total} 项</span>
     <div className="flex-1"/>
     {children}
   </div>

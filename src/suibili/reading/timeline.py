@@ -102,8 +102,12 @@ class Selection:
             return False
         return self.query is None or self.query.strip().casefold() in row["text"].casefold()
 
-    def page(self, rows: list[dict], meta: dict, language: str) -> dict:
-        selected = [row for row in rows if self._matches(row)]
+    def filter(self, rows: list[dict]) -> list[dict]:
+        if self.at_ms is None and self.query is None:
+            return rows
+        return [row for row in rows if self._matches(row)]
+
+    def page(self, selected: list[dict], meta: dict, language: str) -> dict:
         total = len(selected)
         if self.sample:
             count = min(total, self.limit)

@@ -3,7 +3,8 @@
 import os
 import shutil
 from collections.abc import Awaitable, Callable
-from functools import wraps
+from contextlib import nullcontext
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, ParamSpec
 
@@ -12,6 +13,9 @@ from .auth import Session
 from .contracts import ReadingApi, SuiError
 from .cover_links import CoverLinks
 from .cursors import PrivateCursors
+from .explore.search_types import PERSONAL, normalize
+from .explore.session import SearchSession
+from .favorite_hints import RecentFavorites
 from .media import check_resolver
 from .network import Api, Network
 from .network.api import track_expiry
@@ -120,6 +124,10 @@ def _grant(scope: str) -> None:
         raise SuiError("ACCESS_DENIED")
 
 
+def _library_grants() -> frozenset[str]:
+    return PERSONAL.intersection(mcp_access.effective()) if diagnostics.is_mcp() else PERSONAL
+
+
 def _optional_asr(enabled: bool, provider: str | None) -> asr.AsrConfig | None:
     if not enabled:
         if provider is not None:
@@ -154,6 +162,8 @@ async def list_videos(
     limit: int = 10,
     cursor: str | None = None,
     include_cover: bool = False,
+    recent: RecentFavorites | None = None,
+    searches: SearchSession | None = None,
 ) -> Result:
     if source not in {"history", "toview", "favorites"} or (
         target is not None and source != "favorites"
@@ -163,31 +173,171 @@ async def list_videos(
     from . import library
 
     scope = PrivateCursors(cookies["SESSDATA"], f"{source}:{target}")
-    result = await library.list_videos(
-        Api(Network(), cookies, on_expired=auth.expire_if_current),
-        source=source,
-        target=target,
-        limit=limit,
-        cursor=scope.open(cursor) if cursor is not None else None,
-        include_cover=include_cover,
+    position = scope.open(cursor) if cursor is not None else None
+    directory = (
+        recent.directory_for(cursor)
+        if recent and source == "favorites" and target is None
+        else None
     )
+    remember = None
+    if recent and source == "favorites" and target is not None and _permitted("favorite_proposals"):
+        try:
+            space = await auth.note_space(expected_ticket=cookies["SESSDATA"])
+        except SuiError:
+            # A legacy/unbound session may read its list without a proposal partition.
+            pass
+        else:
+            remember = partial(recent.remember, space, target)
+
+    api = Api(Network(), cookies, on_expired=auth.expire_if_current)
+    # Reuse one transport across upstream pages. A directory continuation
+    # already in memory should need no transport at all.
+    if searches:
+        searches.bind(cookies["SESSDATA"], _library_grants())
+    with searches.reading(source) if searches else nullcontext() as cache:
+        async with nullcontext() if directory and directory.rows else api.pool():
+            result = await library.list_videos(
+                api,
+                source=source,
+                target=target,
+                limit=limit,
+                cursor=position,
+                include_cover=include_cover,
+                remember=remember,
+                directory=directory,
+                cache=cache,
+            )
+    if result.get("partial_error"):
+        diagnostics.partial_error(result["partial_error"])
     if result.get("next_cursor") is not None:
         result["next_cursor"] = scope.seal(result["next_cursor"])
+    if directory is not None:
+        directory.cursor = result["next_cursor"]
+        recent.directory = directory if directory.cursor else None
+    return result
+
+
+class Timelines:
+    """Per-server continuations. Don't keep a ticket or mix private and public tracks."""
+
+    def __init__(self):
+        self.subtitles = {}
+        self.danmaku = {}
+        self._private = {}
+        self._marker = None
+
+    def for_login(self, ticket: str) -> dict:
+        scope = PrivateCursors(ticket, "subtitle-continuation")
+        if self._marker:
+            try:
+                scope.open(self._marker)
+            except SuiError:
+                pass
+            else:
+                return self._private
+        self._marker = scope.seal("subtitles")
+        self._private = {}
+        return self._private
+
+
+@public
+async def extract(
+    url: str, *, account: bool = False, timelines: Timelines | None = None, **filters
+) -> Result:
+    from . import reading
+
+    if account and timelines is not None:
+        auth, cookies = await _access("content")
+        api = Api(Network(), cookies, on_expired=auth.expire_if_current)
+        cache = timelines.for_login(cookies["SESSDATA"])
+    else:
+        api = await _content(account)
+        cache = timelines.subtitles if timelines is not None else None
+    return await reading.extract(api, url, cache=cache, **filters)
+
+
+def _search_result(result: Result) -> Result:
+    if failure := result.get("error") or result.get("partial_error"):
+        diagnostics.partial_error(failure)
     return result
 
 
 @public
-async def extract(url: str, *, account: bool = False, **filters) -> Result:
-    from . import reading
+async def discover(
+    *,
+    source: str | None = None,
+    uid: int | None = None,
+    query: str | None = None,
+    limit: int = 10,
+    cursor: str | None = None,
+    searches: SearchSession | None = None,
+    **filters,
+) -> Result:
+    from . import explore
+    from .explore import native, personal
 
-    return await reading.extract(await _content(account), url, **filters)
+    if not any(value is not None for value in filters.values()):
+        api = Api(Network())
+        async with api.pool():
+            result = await explore.discover(
+                api,
+                source="search" if source is None else source,
+                query=query,
+                uid=uid,
+                limit=limit,
+                cursor=cursor,
+            )
+        return _search_result(result)
+    if source is not None or uid is not None or type(limit) is not int or limit < 1:
+        raise SuiError("INVALID_REQUEST")
+    q = normalize(query=query, **filters)
+    state = searches or SearchSession()
+    requested = PERSONAL.intersection(q.scopes)
+    grants = _library_grants()
+    network = Network()
+    anonymous = Api(network)
+    private = None
+    login_error = "LOGIN_REQUIRED"
+    flow = state.public
+    if requested:
+        allowed = requested & grants
+        ticket = None
+        if allowed:
+            try:
+                auth, cookies = await _access(next(iter(allowed)))
+            except SuiError as exc:
+                login_error = exc.code
+            else:
+                ticket = cookies["SESSDATA"]
+                private = Api(network, cookies, on_expired=auth.expire_if_current)
+        state.bind(ticket, grants)
+        if private is None and len(requested) == len(q.scopes):
+            raise SuiError(login_error if allowed else "ACCESS_DENIED")
+        flow = state.private
+
+    async def fetch(scope: str, position):
+        if scope not in PERSONAL:
+            return await native.fetch(anonymous, q, scope, position)
+        if scope not in grants:
+            raise SuiError("ACCESS_DENIED")
+        if private is None:
+            raise SuiError(login_error)
+        with state.reading(scope) as cache:
+            return await personal.fetch(private, q, scope, position, cache)
+
+    async with network.pool():
+        result = await flow.run(q, fetch, limit=limit, cursor=cursor)
+    return _search_result(result)
 
 
 @public
-async def discover(**filters) -> Result:
-    from . import explore
+async def search_uploaders(*, query: str, limit: int = 10, cursor: str | None = None) -> Result:
+    from .explore import native
 
-    return await explore.discover(await _content(False), **filters)
+    api = Api(Network())
+    async with api.pool():
+        result = await native.uploaders(api, query=query, limit=limit, cursor=cursor)
+    return _search_result(result)
 
 
 @public
@@ -198,10 +348,11 @@ async def comments(url: str, *, account: bool = False, **filters) -> Result:
 
 
 @public
-async def danmaku(url: str, **filters) -> Result:
+async def danmaku(url: str, *, timelines: Timelines | None = None, **filters) -> Result:
     from . import explore
 
-    return await explore.danmaku(await _content(False), url, **filters)
+    cache = timelines.danmaku if timelines is not None else None
+    return await explore.danmaku(await _content(False), url, cache=cache, **filters)
 
 
 @public
@@ -290,6 +441,7 @@ async def note(
     timestamps_ms: list[int] | None = None,
     lead: str = "",
     points: list[str] | None = None,
+    new_version: bool = False,
     asr_fallback: bool = False,
     provider: str | None = None,
 ) -> Result:
@@ -302,6 +454,8 @@ async def note(
         _grant("content")
     from .notes import service
 
+    if type(new_version) is not bool:
+        raise SuiError("INVALID_REQUEST")
     root = _library_path(library)
     annotations = service.validate(
         start_ms, duration_ms, frames, count, timestamps_ms, lead, points, asr_fallback
@@ -329,6 +483,7 @@ async def note(
         marks=timestamps_ms,
         lead=lead,
         points=annotations,
+        new_version=new_version,
         config=settings,
         verify=verify,
     )
@@ -344,12 +499,19 @@ async def _saved_library(library: str | None, account: bool) -> Path:
 
 @public
 async def find(
-    query: str, *, account: bool = False, library: str | None = None, limit: int = 10
+    query: str,
+    *,
+    account: bool = False,
+    library: str | None = None,
+    limit: int = 10,
+    cursor: str | None = None,
 ) -> Result:
     _grant("notes")
     from .notes import index
 
-    return {"items": index.search(await _saved_library(library, account), query, limit=limit)}
+    return index.search_page(
+        await _saved_library(library, account), query, limit=limit, cursor=cursor
+    )
 
 
 @public

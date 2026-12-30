@@ -75,6 +75,65 @@ async def test_search_counts_only_videos_and_can_advance_past_course_pages(api):
         await discover(api, **params)
 
 
+async def test_legacy_large_search_fills_from_an_old_cursor_across_course_pages(api):
+    # 0.8.0 search "摄影", two videos already consumed on page 1.
+    old = "WyI5Zjg4MTIyMDRjMmU5MTRlYzA5YjU3ZTQiLDEsMiwiIl0="
+    videos = [dict(ITEM, bvid=f"BV{index:010d}") for index in range(40)]
+    card = {"type": "ketang"}
+    pages = [videos[:20], [card] * 20, [card, *videos[20:39]], videos[39:]]
+
+    async def search(endpoint, *, page, page_size, **kwargs):
+        assert endpoint == "search" and page_size == 20
+        return {"result": pages[page - 1], "numPages": 4}
+
+    api.get.side_effect = search
+    params = dict(source="search", query="摄影")
+    page = await discover(api, **params, cursor=old, limit=33)
+    assert set(page) == {"source", "items", "next_cursor"} and page["source"] == "search"
+    assert [v["bvid"] for v in page["items"]] == [v["bvid"] for v in videos[2:35]]
+    assert set(page["items"][0]) == {
+        "bvid",
+        "title",
+        "url",
+        "cover_url",
+        "uploader",
+        "views",
+        "duration_sec",
+    }
+    assert [c.kwargs["page"] for c in api.get.await_args_list] == [1, 2, 3]
+    rest = await discover(api, **params, cursor=page["next_cursor"], limit=200)
+    assert [v["bvid"] for v in rest["items"]] == [v["bvid"] for v in videos[35:]]
+    assert rest["next_cursor"] is None
+    api.detail.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", ["popular", "uploads"])
+async def test_large_legacy_read_stops_on_rate_limit_and_resumes_failed_page(api, source):
+    params = {"source": source, "limit": 35}
+    if source == "popular":
+        first = {"list": [ITEM], "no_more": False}
+        last = {"list": [dict(ITEM, bvid=SECOND)], "no_more": True}
+    else:
+        params["uid"] = 9876
+        first = {"list": {"vlist": [ITEM]}, "page": {"count": 21}}
+        last = {"list": {"vlist": [dict(ITEM, bvid=SECOND)]}, "page": {"count": 21}}
+    api.get.side_effect = [first, SuiError("RATE_LIMITED"), last]
+    partial = await discover(api, **params)
+    assert partial["partial_error"] == "RATE_LIMITED"
+    assert partial["next_cursor"] and api.get.await_count == 2
+    rest = await discover(api, **params, cursor=partial["next_cursor"])
+    assert rest["next_cursor"] is None
+    assert [r["bvid"] for r in partial["items"] + rest["items"]] == [BV, SECOND]
+    assert [c.kwargs["pn"] for c in api.get.await_args_list] == [1, 2, 2]
+
+
+async def test_large_popular_read_does_not_repeat_a_stalled_page_to_fill_limit(api):
+    api.get.return_value = {"list": [ITEM], "no_more": False}
+    with pytest.raises(SuiError, match="BAD_RESPONSE"):
+        await discover(api, source="popular", limit=50)
+    assert api.get.await_count == 2
+
+
 async def test_popular_and_uploads_use_their_own_shapes(api):
     api.get.return_value = {
         "list": [
@@ -131,7 +190,7 @@ async def test_discovery_includes_static_cover_only_without_fetching_images(api,
         {"source": "uploads", "uid": -1},
         {"source": "uploads", "uid": True},
         {"source": "popular", "limit": 0},
-        {"source": "popular", "limit": 31},
+        {"source": "popular", "limit": True},
         {"source": "popular", "cursor": "bad"},
         {"source": "popular", "cursor": "a" * 5000},
     ],
@@ -241,6 +300,67 @@ async def test_danmaku_sorted_in_window_by_part(api):
     api.detail.return_value = {**DETAIL, "cid": 78}
     with pytest.raises(SuiError, match="INVALID_CURSOR"):
         await danmaku(api, BV, **options, cursor=first["next_cursor"])
+
+
+async def test_danmaku_continuation_reuses_sorted_filtered_rows_and_refreshes_on_first_page(api):
+    api.danmaku.return_value = (
+        '<i><d p="3">三</d><d p="1">一</d><d p="2">二</d><d p="4">四</d></i>'
+    ).encode()
+    options = dict(cache={}, at_ms=2000, window_ms=1000)
+    url = f"{BV}?p=2"
+    first = await danmaku(api, url, limit=1, **options)
+    assert first["total"] == 3 and first["items"] == [{"at_ms": 1000, "text": "一"}]
+    api.danmaku.return_value = '<i><d p="1">新</d></i>'.encode()
+    second = await danmaku(api, url, limit=2, cursor=first["next_cursor"], **options)
+    assert [item["text"] for item in second["items"]] == ["二", "三"]
+    assert second["total"] == 3 and second["next_cursor"] is None
+    api.detail.assert_awaited_once_with(url)
+    api.danmaku.assert_awaited_once_with(77)
+    fresh = await danmaku(api, url, **options)
+    assert fresh["items"] == [{"at_ms": 1000, "text": "新"}]
+    assert api.detail.await_count == api.danmaku.await_count == 2
+
+
+async def test_danmaku_cursor_checks_video_part_and_window_even_with_the_same_cid(api):
+    api.danmaku.return_value = b'<i><d p="1">a</d><d p="2">b</d></i>'
+    options = dict(cache={}, limit=1)
+    first = await danmaku(api, f"{BV}?p=2", **options)
+    cursor = first["next_cursor"]
+    for url, changed, window in (
+        (f"{BV}?p=2", {}, {"at_ms": 1500}),
+        (f"{BV}?p=3", {"page": 3}, {}),
+        (f"{SECOND}?p=2", {"bvid": SECOND}, {}),
+    ):
+        api.detail.return_value = DETAIL | changed
+        with pytest.raises(SuiError, match="INVALID_CURSOR"):
+            await danmaku(api, url, cursor=cursor, **options, **window)
+    api.danmaku.assert_awaited_once_with(77)
+
+
+async def test_legacy_cid_only_cursor_advances_to_a_video_bound_cursor(api):
+    # Previous release: CID 77, no center, window 30000, one item already read.
+    old = "WyJiZGJkZGU2ZWM1ZDcwZWJhMzU0ZTRmNjUiLDEsMSwiIl0="
+    api.danmaku.return_value = b'<i><d p="1">a</d><d p="2">b</d><d p="3">c</d></i>'
+    page = await danmaku(api, f"{BV}?p=2", cursor=old, limit=1, cache={})
+    assert page["items"] == [{"at_ms": 2000, "text": "b"}]
+    api.detail.return_value = dict(DETAIL, page=3)
+    with pytest.raises(SuiError, match="INVALID_CURSOR"):
+        await danmaku(api, f"{BV}?p=3", cursor=page["next_cursor"])
+
+
+async def test_failed_danmaku_refresh_drops_old_rows_and_stale_offset_is_not_an_empty_page(api):
+    api.danmaku.side_effect = [
+        b'<i><d p="1">a</d><d p="2">b</d></i>',
+        SuiError("RATE_LIMITED"),
+        b'<i><d p="1">new</d></i>',
+    ]
+    options = dict(cache={}, limit=1)
+    first = await danmaku(api, BV, **options)
+    with pytest.raises(SuiError, match="RATE_LIMITED"):
+        await danmaku(api, BV, **options)
+    with pytest.raises(SuiError, match="INVALID_CURSOR"):
+        await danmaku(api, BV, cursor=first["next_cursor"], **options)
+    assert api.danmaku.await_count == 3
 
 
 @pytest.mark.parametrize(

@@ -249,6 +249,8 @@ async def test_session_error_requires_a_sent_ticket(cookies, expected):
         (metadata(), 3, "INVALID_PAGE"),
         ({"code": 0, "data": {}}, 1, "BAD_RESPONSE"),
         ({"code": -404, "message": "private"}, 1, "VIDEO_UNAVAILABLE"),
+        ({"code": -403, "message": "private"}, 1, "ACCESS_DENIED"),
+        ({"code": 403, "message": "private"}, 1, "ACCESS_DENIED"),
         ({"code": -352, "message": "private"}, 1, "RATE_LIMITED"),
         (None, 1, "BAD_RESPONSE"),
     ],

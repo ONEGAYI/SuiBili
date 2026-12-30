@@ -137,6 +137,9 @@ def _note_commands(actions) -> None:
     note.add_argument("--count", type=int, help="智能选帧上限 1–12，默认 6")
     note.add_argument("--lead", default="", help="写在笔记开头的摘要")
     note.add_argument(
+        "--new-version", action="store_true", help="同一时间段另存一份，不覆盖已有笔记"
+    )
+    note.add_argument(
         "--point",
         dest="points",
         action="append",
@@ -149,7 +152,8 @@ def _note_commands(actions) -> None:
     )
     find = actions.add_parser("find", help="离线检索已导出的笔记、字幕和截图正文")
     find.add_argument("query", help="中文或其他字面短语")
-    find.add_argument("--limit", type=int, default=10, help="结果数 1–50")
+    find.add_argument("--limit", type=int, default=10, help="本次要看的结果数，默认 10")
+    find.add_argument("--cursor", help="续查上一页返回的 next_cursor")
     rebuild = actions.add_parser("reindex", help="从本地笔记及手改内容重建全文索引")
     for sub in (note, find, rebuild):
         sub.add_argument("--library", help="专用笔记目录的绝对路径，默认 SUIBILI_HOME/notes")
@@ -233,6 +237,7 @@ def main() -> int:
     logs = actions.add_parser("logs", help="查看最近 7 天的本地诊断事件")
     logs.add_argument("--level", choices=["info", "error"], help="按级别过滤")
     logs.add_argument("--request-id", help="跟踪同一次调用")
+    logs.add_argument("--plan", help="按审批台显示的 8 位提案编号筛选")
     logs.add_argument("--limit", type=int, default=30, help="最后几条记录（1–500）")
     status = actions.add_parser("status", help="读取登录状态")
     status.add_argument("--verify", action="store_true", help="向 B 站核验当前登录态")
@@ -256,7 +261,11 @@ def main() -> int:
             logs.error("--limit 必须为 1 到 500")
         try:
             rows = diagnostics.recent(
-                app.home(), level=args.level, limit=args.limit, request_id=args.request_id
+                app.home(),
+                level=args.level,
+                limit=args.limit,
+                request_id=args.request_id,
+                plan=args.plan,
             )
         except SuiError as exc:
             print(json.dumps({"error": exc.code}), file=sys.stderr)

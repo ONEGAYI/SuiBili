@@ -135,6 +135,9 @@ class Library:
     async def cookies(self, refresh=False):
         return {"SESSDATA": "fake"}
 
+    def expire_if_current(self, ticket):
+        pytest.fail("unexpected expiry")
+
     async def note_space(self, **kw):
         return SPACE
 
@@ -170,6 +173,408 @@ def library(tmp_path, monkeypatch):
         favorites, "Network", lambda: Network(transport=httpx.MockTransport(lib.respond))
     )
     return lib
+
+
+@pytest.mark.parametrize(
+    "http,code", [(429, None), (412, None), (200, -352), (200, -412), (200, -509)]
+)
+async def test_review_rate_trace_keeps_failing_parallel_endpoint(library, http, code):
+    respond = library.respond
+
+    async def limited(req):
+        if req.url.path.endswith("/ids") and req.url.params["media_id"] == "11":
+            return httpx.Response(
+                http, json={"code": code, "message": "PRIVATE"}, headers={"retry-after": "90"}
+            )
+        if req.url.path.endswith("/list-all"):
+            await asyncio.sleep(0.01)  # A later successful sibling must not steal attribution.
+        return await respond(req)
+
+    library.respond = limited
+    view = await library.reviewer(14)
+    with pytest.raises(SuiError, match="RATE_LIMITED"):
+        await view.open()
+    plan = view.inbox.pending()["id"]
+    rows = diagnostics.recent(app.home(), level="error")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source"] == "desktop" and row["plan"] == plan[:8].upper()
+    assert row["operation"] == "review_open" and row["code"] == "RATE_LIMITED"
+    assert row["stage"] == "favorite_ids" and row["endpoint"] == "/x/v3/fav/resource/ids"
+    assert row["method"] == "GET" and row["writes_started"] == 0
+    assert row["requests"] == {"profile": 1, "folders": 1, "favorite_ids": 2}
+    assert (row["http_status"], row["api_code"]) == (http, code)
+    assert row["retry_after_sec"] == 90
+    assert len(diagnostics.recent(app.home(), plan=plan[:8])) == 2
+    for token in ("PRIVATE", plan, "BV000", "SESSDATA", "media_id=", "Video 100"):
+        assert token not in str(rows)
+
+
+@pytest.mark.parametrize("phase", ["write", "readback"])
+async def test_review_receipt_logs_write_and_readback_separately(library, phase):
+    respond = library.respond
+
+    async def limited(req):
+        if phase == "write" and req.method == "POST":
+            return httpx.Response(200, json={"code": -352})
+        if phase == "readback" and library.posts and req.url.path.endswith("/ids"):
+            return httpx.Response(429)
+        return await respond(req)
+
+    library.respond = limited
+    view = await library.reviewer(14)
+    await view.open()
+    result = await view.execute(list(range(14)))
+    assert result["status"] == "uncertain"
+    row = diagnostics.recent(app.home())[-1]
+    assert row["operation"] == "review_execute" and row["phase"] == phase
+    assert row["writes_started"] == 1 and row["code"] == "RATE_LIMITED"
+    assert row["outcome"] == "uncertain" and row["level"] == "error"
+    assert row["stage"] == ("favorite_move" if phase == "write" else "favorite_ids")
+    assert row["method"] == ("POST" if phase == "write" else "GET")
+
+
+async def test_trace_of_14_moves_four_folders_with_limited_page(library):
+    library.folders[23] = []
+    library.folders[12].extend(range(201, 216))  # Third source spans two pages.
+    library.folders[12].extend([120, 121, 122])
+    changes = [
+        Change(bvid=library.video(a)["bvid"], source=s, target=t, action="move", reason="测试")
+        for ids, s, t in [(range(100, 106), 11, 22), ([130], 22, 23), (range(115, 122), 12, 23)]
+        for a in ids
+    ]
+    Inbox(app.home(), SPACE).submit(changes)
+    respond = library.respond
+
+    async def limited(req):
+        if req.url.path.endswith("/resource/list") and req.url.params["media_id"] == "11":
+            return httpx.Response(412)
+        return await respond(req)
+
+    library.respond = limited
+    view = await favorites.local_reviewer(False, None)
+    with pytest.raises(SuiError, match="RATE_LIMITED"):
+        await view.open()
+    trace = diagnostics.recent(app.home(), level="error")[-1]
+    assert trace["endpoint"] == "/x/v3/fav/resource/list"
+    assert trace["http_status"] == 412 and trace["api_code"] is None
+    # Only one wave starts: the fourth page must not launch after the 412.
+    assert trace["requests"] == {"profile": 1, "folders": 1, "favorite_ids": 4, "favorites": 3}
+    assert not library.posts and not trace["writes_started"]
+    assert view.inbox.pending()["results"] == ["not_sent"] * 14
+
+
+def moves(aids, source=11, target=22):
+    return [
+        dict(
+            action="move",
+            source=source,
+            target=target,
+            bvid=Library.video(a)["bvid"],
+            reason="整理教程",
+        )
+        for a in aids
+    ]
+
+
+@pytest.fixture
+def service(library, monkeypatch):
+    from suibili import desktop, mcp_access, server
+
+    monkeypatch.setattr(
+        app, "Network", lambda: Network(transport=httpx.MockTransport(library.respond))
+    )
+    opened = []
+    monkeypatch.setattr(
+        desktop, "request_review", lambda key, home: opened.append(key) or "requested"
+    )
+    with mcp_access.override(frozenset({"favorites", "favorite_proposals"})):
+        mcp = server.make_server()
+
+        async def call(tool, **args):
+            _, data = await mcp.call_tool(tool, args)
+            return data
+
+        yield call, opened
+
+
+async def test_one_large_approval_reuses_list_and_sends_one_native_move(service, library):
+    call, opened = service
+    library.folders[11] = list(range(200, 260))
+    cursor = None
+    for _ in range(3):
+        page = await call("bili_list", source="favorites", target=11, limit=20, cursor=cursor)
+        cursor = page["next_cursor"]
+    assert library.calls == ["list"] * 3
+    plan = await call("bili_fav_propose", changes=moves(range(200, 260)))
+    assert "error" not in plan and opened == [plan["id"]]
+    assert "Video 200" not in str(plan)
+    confirmations = []
+    view = await favorites.local_reviewer(
+        False, lambda items: confirmations.append(len(items)) or True, request_id=plan["id"]
+    )
+    display = await view.open()
+    assert len(display["rows"]) == 60 and display["rows"][-1]["title"] == "Video 259"
+    assert view.checked[0].cover_key and view.checked[-1].duration == 125
+    receipt = await view.execute(list(range(60)))
+    assert confirmations == [60] and receipt["results"] == ["applied"] * 60
+    assert library.calls.count("list") == 3 and "view" not in library.calls
+    assert not library.folders[11] and library.folders[22] == [130, *range(200, 260)]
+    assert [op for op, _ in library.posts] == ["move"]
+    assert b"Video 200" not in Store._unseal(view.inbox.path)
+
+
+async def test_warm_14_in_four_folders_no_repeat_page_and_fresh_preflight(service, library):
+    call, _ = service
+    library.folders[23] = []
+    library.folders[12].extend(range(201, 216))
+    library.folders[12].extend([120, 121])
+    for fid in (11, 12, 22):
+        cursor = None
+        while True:
+            page = await call("bili_list", source="favorites", target=fid, limit=20, cursor=cursor)
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+    assert library.calls.count("list") == 4
+    library.calls.clear()
+    submitted = await call(
+        "bili_fav_propose",
+        changes=moves(range(100, 106)) + moves([130], 22, 23) + moves(range(115, 122), 12, 23),
+    )
+    view = await favorites.local_reviewer(True, lambda _: True)
+    state = await view.open()
+    assert state["id"] == submitted["id"]
+    assert sorted(library.calls) == sorted(["nav", "list-all", *["ids"] * 4])
+    library.folders[11].remove(100)
+    result = await view.execute(list(range(14)))
+    assert result["status"] == "partial" and result["results"] == ["stale"] + ["applied"] * 13
+    assert 100 not in library.folders[22] and len(library.posts) == 3
+    assert "list" not in library.calls and "view" not in library.calls
+
+
+async def test_warm_metadata_is_not_authority_for_cleanup_or_membership(service, library):
+    call, _ = service
+    library.invalid.update(range(100, 106))
+    assert "items" in await call("bili_list", source="favorites", target=11, limit=20)
+    changes = [
+        dict(action="cleanup", source=11, bvid=Library.video(a)["bvid"], reason="失效")
+        for a in sorted(library.invalid)
+    ]
+    await call("bili_fav_propose", changes=changes)
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    assert library.calls.count("list") == 1
+    library.invalid.remove(101)
+    result = await view.execute(list(range(6)))
+    assert result["results"] == ["applied", "stale"] + ["applied"] * 4
+    assert library.calls.count("list") == 2 and len(library.posts) == 1
+    assert 101 in library.folders[11]
+
+
+@pytest.mark.parametrize("warm", [True, False])
+async def test_already_done_missing_source_and_recovered_rows_are_disabled(service, library, warm):
+    call, _ = service
+    if warm:
+        await call("bili_list", source="favorites", target=11, limit=20)
+    library.folders[22].append(100)
+    library.folders[11].remove(102)
+    changes = [
+        *moves([100, 101, 102]),
+        dict(action="cleanup", source=11, bvid=library.video(103)["bvid"], reason="已恢复"),
+        *moves([104]),
+    ]
+    plan = await call("bili_fav_propose", changes=changes)
+    approvals = []
+    view = await favorites.local_reviewer(
+        False, lambda rows: approvals.append([r.aid for r in rows]) or True, request_id=plan["id"]
+    )
+    state = await view.open()
+    assert [bool(r.get("stale")) for r in state["rows"]] == [True, False, True, True, False]
+    assert "目标" in state["rows"][0]["stale"] and "失效" in state["rows"][3]["stale"]
+    with pytest.raises(SuiError):
+        view.save_selection([0])
+    with pytest.raises(SuiError):
+        await view.execute([0, 1])
+    assert not approvals and not library.posts
+    view.save_selection([4, 1])
+    assert (await view.open())["selected"] == [1, 4]
+    receipt = await view.execute([4, 1])
+    assert approvals == [[101, 104]]
+    assert receipt["results"] == ["stale", "applied", "stale", "stale", "applied"]
+    assert len(library.posts) == 1 and library.posts[0][1]["resources"] == "101:2,104:2"
+    assert receipt == await call("bili_fav_status", plan_id=plan["id"])
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        (-404, None),
+        (-403, "ACCESS_DENIED"),
+        (403, "ACCESS_DENIED"),
+        (-101, "SESSION_EXPIRED"),
+        (-412, "RATE_LIMITED"),
+    ],
+)
+async def test_per_video_unavailability_never_masks_sibling_global_failure(library, code, expected):
+    respond = library.respond
+
+    async def fail(req):
+        if req.url.path.endswith("/view"):
+            bv = req.url.params["bvid"]
+            if bv.endswith("100") or (expected and bv.endswith("101")):
+                return httpx.Response(200, json={"code": -404 if bv.endswith("100") else code})
+        return await respond(req)
+
+    library.respond = fail
+    view = await library.reviewer(2)
+    if expected:
+        with pytest.raises(SuiError, match=expected):
+            await view.open()
+        assert not view.checked
+    else:
+        state = await view.open()
+        assert state["rows"][0]["stale"] and not state["rows"][1].get("stale")
+    assert not library.posts
+
+
+async def test_missing_cleanup_candidate_does_not_block_another_in_same_scan(library):
+    library.invalid.add(100)
+    library.folders[11].remove(101)
+    view = await library.reviewer(2, "cleanup")
+    result = await view.open()
+    assert result["rows"][1]["stale"] and library.calls.count("list") == 1
+    assert (await view.execute([0]))["results"] == ["applied", "stale"]
+    assert len(library.posts) == 1
+
+
+async def test_one_plan_combines_operations_and_reports_in_input_order(service, library):
+    call, opened = service
+    library.invalid.add(116)
+    changes = [
+        {"action": "cleanup", "source": 12, "bvid": library.video(116)["bvid"], "reason": "失效"},
+        *moves([100, 101, 102]),
+        {"action": "remove", "source": 12, "bvid": library.video(115)["bvid"], "reason": "重复"},
+    ]
+    plan = await call("bili_fav_propose", changes=changes)
+    assert opened == [plan["id"]] and not library.posts and not library.calls
+    confirmations = []
+    view = await favorites.local_reviewer(
+        False, lambda items: confirmations.append(len(items)) or True, request_id=plan["id"]
+    )
+    state = await view.open()
+    assert [r["action"] for r in state["rows"]] == [r["action"] for r in changes]
+    result = await view.execute([1, 0, 2, 4])
+    assert result["results"] == ["applied", "applied", "applied", "skipped", "applied"]
+    assert confirmations == [4]
+    assert (await call("bili_fav_status", plan_id=plan["id"])) == result
+    assert len(library.posts) == 2 and 102 in library.folders[11]
+
+
+async def test_different_folders_same_invalid_bv_can_be_cleaned_together(library):
+    library.folders[12].append(100)
+    library.invalid.add(100)
+    items = [
+        Change(action="cleanup", source=fid, bvid=library.video(100)["bvid"], reason="失效")
+        for fid in (11, 12)
+    ]
+    Inbox(app.home(), SPACE).submit(items)
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    assert (await view.execute([0, 1]))["results"] == ["applied"] * 2
+    assert not any(100 in v for v in library.folders.values())
+
+
+async def test_plan_can_reopen_after_preflight_throttle_without_replaying(service, library):
+    call, _ = service
+    plan = await call("bili_fav_propose", changes=moves([100, 101]))
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    respond = library.respond
+
+    async def throttle(req):
+        return httpx.Response(412)
+
+    library.respond = throttle
+    result = await view.execute([0, 1])
+    assert result["status"] == "pending" and result["error"] == "RATE_LIMITED"
+    assert not library.posts and not view.checked
+    library.respond = respond
+    library.folders[22].append(101)
+    again = await view.open()
+    assert again["id"] == plan["id"] and "error" not in again
+    assert again["selected"] == [0] and again["rows"][1]["stale"]
+    assert (await view.execute([0]))["status"] == "applied" and len(library.posts) == 1
+
+
+async def test_mcp_snapshot_misses_after_account_change_or_staleness(service, library, monkeypatch):
+    from suibili import favorite_hints
+
+    call, _ = service
+    baseline = favorites.time()
+    monkeypatch.setattr(favorite_hints, "time", lambda: baseline)
+    await call("bili_list", source="favorites", target=11, limit=20)
+    monkeypatch.setattr(favorite_hints, "time", lambda: baseline + favorite_hints.FRESH_SECONDS)
+    await call("bili_fav_propose", changes=moves(range(100, 108)))
+    box = Inbox(app.home(), SPACE)
+    assert "hints" not in box.pending()
+    box.advance(box.pending(), "pending", "rejected")
+    await call("bili_list", source="favorites", target=11, limit=20)
+    space = "account-" + "e" * 32
+
+    async def switched(**kwargs):
+        return space
+
+    monkeypatch.setattr(library, "note_space", switched)
+    await call("bili_fav_propose", changes=moves(range(100, 108)))
+    assert "hints" not in Inbox(app.home(), space).pending()
+
+
+async def test_one_deep_cleanup_reuses_position_for_current_flag_check(service, library):
+    call, _ = service
+    library.invalid.add(100)
+    library.folders[11][:0] = range(1000, 1060)
+    cursor = None
+    for _ in range(4):
+        response = await call("bili_list", source="favorites", target=11, limit=20, cursor=cursor)
+        cursor = response["next_cursor"]
+    library.calls.clear()
+    await call(
+        "bili_fav_propose",
+        changes=[dict(action="cleanup", source=11, bvid=library.video(100)["bvid"], reason="失效")],
+    )
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    assert "list" not in library.calls
+    assert (await view.execute([0]))["status"] == "applied"
+    assert library.calls.count("list") == 1
+
+
+async def test_large_cleanup_checks_current_flags_once_per_page_and_per_source(service, library):
+    call, _ = service
+    library.invalid = set(range(201, 310))
+    library.folders = {11: list(range(201, 261)), 12: list(range(261, 310)) + [201]}
+    changes = []
+    for fid, ids in library.folders.items():
+        changes.extend(
+            dict(action="cleanup", source=fid, bvid=library.video(x)["bvid"], reason="清理失效")
+            for x in ids
+        )
+        cursor = None
+        while True:
+            result = await call(
+                "bili_list", source="favorites", target=fid, limit=20, cursor=cursor
+            )
+            cursor = result["next_cursor"]
+            if not cursor:
+                break
+    library.calls.clear()
+    await call("bili_fav_propose", changes=changes)
+    view = await favorites.local_reviewer(True, lambda _: True)
+    assert len((await view.open())["rows"]) == 110 and "list" not in library.calls
+    assert (await view.execute(list(range(110))))["status"] == "applied"
+    assert library.calls.count("list") == 6 and len(library.posts) == 2
+    assert library.folders == {11: [], 12: []}
 
 
 async def test_twenty_moves(library):
@@ -353,8 +758,13 @@ async def test_batch_stops_on_mismatch(library, mode):
     if mode == "incomplete":
         library.folders[22].append(102)  # omitted tail must not turn into "not a member"
     result = await view.execute([0, 2, 4, 16])
+    if mode == "incomplete":
+        assert result["results"][2] == "stale" and result["status"] == "partial"
+        assert library.folders[11] == [i for i in range(100, 115) if i not in (100, 104)]
+        assert len(library.posts) == 2 and library.folders[22].count(102) == 1
+        return
     assert library.folders[11] == list(range(100, 115))
-    if mode in ("renamed", "incomplete"):
+    if mode == "renamed":
         assert result["status"] == "stale" and not library.posts
     else:
         assert result["status"] == "uncertain"
@@ -397,15 +807,18 @@ async def test_deep_folder_uses_only_matching_pages_even_after_insert(library):
         "skipped",
         "applied",
     ]
-    assert library.calls.count("list") == 3 and "view" not in library.calls
+    # The selected videos still map to the same AIDs in the freshly read index.
+    assert library.calls.count("list") == 2 and "view" not in library.calls
     assert library.folders[22] == [130, 100, 102, 105, 107]
     assert library.folders[11][-8:] == list(range(107, 115))
 
 
-async def test_cleanup_stops_if_one_video_recovers_before_confirmation(library):
+async def test_cleanup_spares_recovered_video_before_confirmation(library):
     library.invalid.update(range(100, 110))
     view = await library.reviewer(10, "cleanup")
     await view.open()
     library.invalid.remove(108)
     result = await view.execute([1, 3, 5, 8])
-    assert result["status"] == "stale" and not library.posts
+    assert result["status"] == "partial" and result["results"][8] == "stale"
+    assert len(library.posts) == 1 and library.posts[0][1]["resources"] == "101:2,103:2,105:2"
+    assert 108 in library.folders[11]

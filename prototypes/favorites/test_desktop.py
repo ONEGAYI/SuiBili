@@ -42,6 +42,12 @@ def main():
                 tests = ["-s", str(root / "test_preview.py")]
             elif "--approval-only" in sys.argv:
                 tests = ["-s", str(root / "test_approval.py") + "::test_local_only_approval"]
+            elif "--folder-delete-only" in sys.argv:
+                tests = ["-s", str(root / "test_approval.py") + "::test_folder_actions[delete]"]
+            elif "--folder-rename-only" in sys.argv:
+                tests = ["-s", str(root / "test_approval.py") + "::test_folder_actions[rename]"]
+            elif "--tabs-only" in sys.argv:
+                tests = ["-s", str(root / "test_approval.py") + "::test_folder_actions[tabs]"]
             elif "--mixed-only" in sys.argv:
                 tests = ["-s", str(root / "test_approval.py") + "::test_mixed_drag_in_readonly"]
             elif "--shortcuts-only" in sys.argv:
@@ -73,6 +79,9 @@ def main():
             "--interaction-only",
             "--preview-only",
             "--approval-only",
+            "--folder-delete-only",
+            "--folder-rename-only",
+            "--tabs-only",
             "--mixed-only",
             "--sampled",
             "--shortcuts-only",

@@ -8,9 +8,9 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 
 [交给 Agent 安装](INSTALL.md) · [看效果](#demo) · [让 AI 做笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
 
-**想让 AI 帮你整理收藏？** 把仓库链接和[安装清单](INSTALL.md)交给它即可。AI 提交一批建议后，Windows 会自动打开审批台。你看封面和去向，勾选要执行的视频，在系统窗口确认一次即可。
+**想让 AI 帮你整理收藏**？把仓库链接和[安装清单](INSTALL.md)交给它即可。AI 一次提交整份清单，Windows 会自动打开[审批台](prototypes/favorites/README.md)。左侧按操作和视频去向切换标签页，勾选会保留。点「已勾选」核对全部选择，在系统窗口一次确认。
 
-**只记得封面？** 试试问「帮我搜天文入门课，找出封面上有星图的那一期」。搜索结果带封面链接。授予 `media` 权限后，助手可以一次看最多 9 张编号封面，再单独放大一张。用 `suibili help covers` 查看示例。
+**只记得封面**？试试问「帮我搜天文入门课，找出封面上有星图的那一期」。搜索结果带封面链接。授予 `media` 权限后，助手可以一次看整页候选封面。每张拼图最多放 9 格，多张拼图连续编号，也可以单独放大一张。用 `suibili help covers` 查看示例。
 
 <a id="demo"></a>
 
@@ -25,6 +25,7 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 | 原来 | 现在 | 试着这样问 |
 | --- | --- | --- |
 | 昨天看到一半，找不到链接 | 从观看历史拿到分集和进度 | “接着讲我上次停下来的地方。” |
+| 忘了收藏在哪儿，还是只看了一遍 | 一次查历史、公开收藏和稍后再看，保留同一视频的各个位置 | “帮我找何同学讲手机的那期，只查我的这三处。” |
 | 同一页讲了很久，截了好几张重复图 | 选出不同画面，保留可放大的单帧 | “只留题目、关键步骤和最终效果。” |
 | 只记得课件上的词，搜字幕找不到 | 跨笔记查字幕、截图中的字和批注 | “在哪一集讲过空气透视？给我时间链接。” |
 
@@ -62,7 +63,8 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 
 - 支持单字、双字和被拆成相邻两句的短语。
 - 结果区分字幕、画面正文和批注，保留各自的时间。
-- 离线可查，重建索引不用重下视频；重复导出同一段不会覆盖手改。
+- 能离线翻页检索。重建索引不用重下视频。
+- 同一段视频再做一版笔记，用 `note --new-version` 另存，保留原件和手改内容。
 
 > 在我的笔记里搜“空气透视”。先给我截图里的命中，再列出口播中提过它的地方。
 
@@ -79,7 +81,7 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 **第一步 · 安装**。准备好 Python 3.11 或更高版本和 uv，直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包。Windows 收藏审批台已随包提供，需要 WebView2，无需 Node.js。
 
 ```powershell
-uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.8.0/suibili-0.8.0-py3-none-any.whl
+uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.9.0/suibili-0.9.0-py3-none-any.whl
 suibili --version
 suibili doctor
 ```
@@ -91,7 +93,7 @@ suibili desk check
 suibili desk shortcuts
 ```
 
-开始菜单的 SuiBili 里可选「体验收藏整理」「真实收藏（只读）」或「真实提案核对（禁写）」。查看 `suibili help favorites` 了解接入方法。升级、回退和宿主验证见 [INSTALL.md](INSTALL.md)。
+开始菜单的 SuiBili 里可选「体验收藏整理」「真实收藏（只读）」或「真实提案核对（禁写）」。只读预览先列目录，点开才读取夹内视频。待审清单关窗后仍能重开，原来勾选且内容没变的项会保留。查看 `suibili help favorites` 了解接入方法。升级、回退和宿主验证见 [INSTALL.md](INSTALL.md)。
 
 <details>
 <summary>需要安装仓库 main 分支？</summary>
@@ -165,6 +167,7 @@ args = ["--access", "favorites,asr"]
 | 完整教程、版本和状态 | help、doctor、status | bili_help、bili_doctor、bili_status |
 | 视频信息、章节和字幕 | video、read | bili_video、bili_extract |
 | 个人列表、站内搜索 | list、search、uploads、popular | bili_list、bili_search |
+| 跨列表查视频、筛选发布者 | 用 `suibili help search` 查看示例 | bili_search（scopes、uploader_ids）、bili_search_uploaders |
 | 看视频封面 | 列表及 video 返回 cover_url | bili_covers（单张或编号拼图） |
 | 收藏整理 | [suibili desk](prototypes/favorites/README.md) | bili_fav_propose、bili_fav_open、bili_fav_status（默认不注册） |
 | 评论、弹幕 | comments、danmaku | bili_comments、bili_danmaku |
@@ -188,13 +191,15 @@ uv run --frozen pytest -q
 uv run --frozen ruff check src tests scripts
 ```
 
-转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。遇到错误先用 `suibili logs --level error --limit 1` 找请求编号，再查 `suibili help troubleshooting`；日志按本地日历保留七天。
+转写默认关闭。可在[个人配置](docs/asr.md)注册多个命令行程序或本机 HTTP 服务。用 `suibili doctor` 查看注册名，`suibili transcribe $url --provider studio` 只指定这一次。省略名称用默认项，失败不换服务。
+
+遇到错误先用 `suibili logs --level error --limit 1` 找请求编号。审批台报错可用窗口里的 8 位提案编号查询，例如 `suibili logs --plan A1B2C3D4`，核对失败接口、请求次数和是否已发起写入。日志保留七天，字段说明见 `suibili help troubleshooting`。
 
 </details>
 
 ## 使用前知道这几件事
 
-- 默认只读 B 站。审批台的系统确认仅授权本批勾选项；MCP 能打开窗口、查询结果，不能代为批准。请只处理有权使用的内容。
+- 默认只读 B 站。审批台的系统确认仅授权本次勾选项；MCP 能打开窗口、查询结果，不能代为批准。请只处理有权使用的内容。
 - 图文导出一次最多十分钟，长课请按章分段。OCR 可能漏字或认错，重要词请回看原图。
 - 笔记保存在本机，默认不接入你的外部笔记库。分享 Markdown 时记得带上 `images/`，并检查内容是否适合公开。
 - 账号与匿名笔记分区保存。登录态与真实收藏提案受 Windows 用户级保护，笔记和图片本身是可读文件。

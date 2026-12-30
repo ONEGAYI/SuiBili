@@ -7,16 +7,14 @@ from collections import Counter
 from threading import Lock
 
 from suibili.contracts import SuiError
+from suibili.favorite_folders import CheckedFolder, Stale
 from suibili.favorites import local_reviewer
 
 from .live import Feed, duration
 from .window import shell
 
 
-def native_confirmation(window, items):
-    import win32con
-    import win32gui
-
+def _video_confirmation(items):
     labels = {
         "cleanup": "清理失效",
         "remove": "移除",
@@ -30,16 +28,70 @@ def native_confirmation(window, items):
     by_source = Counter(
         r.change.source for r in items if r.change.action in {"remove", "cleanup", "move"}
     )
-    for fid, n in by_source.items():
+    for fid, n in list(by_source.items())[:5]:
         folder = next(r.folders[fid][0] for r in items if r.change.source == fid)
         label = "".join(c for c in folder if c.isprintable())[:30]
         text += f"从「{label}」({fid}) 移出 {n} 条\n"
+    if len(by_source) > 5:
+        text += f"另有 {len(by_source) - 5} 个来源夹，详见审批台。\n"
     if any(r.change.action in ("remove", "cleanup") for r in items):
         text += "移除后不保证可以恢复。\n"
-    text += "\n" + "  ".join(r.change.bvid for r in items) + "\n\n允许本次写入并执行所选变更？"
+    preview = "  ".join(r.change.bvid for r in items[:6])
+    if len(items) > 6:
+        preview += f" 等 {len(items)} 条（以审批台勾选清单为准）"
+    text += "\n" + preview
+    return text
+
+
+def _folder_confirmation(items, videos):
+    delete = items[0].change.action == "delete_folder"
+    count = sum(x.folder.count for x in items)
+    if delete:
+        folders = {item.change.source for item in items}
+        leaving = sum(
+            r.change.action in {"move", "remove", "cleanup"} and r.change.source in folders
+            for r in videos
+        )
+        text = (
+            f"先处理选中的视频，再删除 {len(items)} 个收藏夹。夹内剩余 {count - leaving} 条收藏也会一并移除。\n"
+            if leaving
+            else f"将删除 {len(items)} 个收藏夹和其中的 {count} 条收藏关系。\n"
+        )
+        text += "不删除视频作品，也不移除其他夹中的收藏。此操作无法在审批台撤销。\n"
+        unlisted = sum(m.unlisted for i in items for m in i.members)
+        if unlisted:
+            text += f"其中 {unlisted} 条仅能核实编号，平台未提供标题。\n"
+    else:
+        text = f"将重命名 {len(items)} 个收藏夹，保留原公开性和收藏内容。\n"
+    for item in items[:8]:
+        name = "".join(c for c in item.folder.title if c.isprintable())
+        target = "" if delete else f" → 「{item.change.new_title}」"
+        visibility = "私密" if item.folder.attr & 1 else "公开"
+        text += (
+            f"\n「{name}」{target} · {visibility} · {item.folder.count} 条 ({item.change.source})"
+        )
+    if len(items) > 8:
+        text += f"\n另有 {len(items) - 8} 个收藏夹，以审批台勾选清单为准。"
+    return text
+
+
+def confirmation_text(items):
+    videos = [r for r in items if not isinstance(r, CheckedFolder)]
+    sections = [_video_confirmation(videos)] if videos else []
+    for action in ("rename_folder", "delete_folder"):
+        selected = [r for r in items if r.change.action == action]
+        if selected:
+            sections.append(_folder_confirmation(selected, videos))
+    return "\n\n".join(sections) + f"\n\n允许本次写入并执行全部 {len(items)} 项所选变更？"
+
+
+def native_confirmation(window, items):
+    import win32con
+    import win32gui
+
     result = win32gui.MessageBox(
         window.native.Handle.ToInt64(),
-        text,
+        confirmation_text(items),
         "SuiBili · 修改真实收藏",
         win32con.MB_YESNO | win32con.MB_ICONWARNING | win32con.MB_DEFBUTTON2,
     )
@@ -55,6 +107,18 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
     guard = Lock()
     closed = False
     loaded = None
+    edit = 0
+    deciding = False
+
+    def blocked(code):
+        plan = checker.plan if checker and checker.plan else {}
+        return {
+            "status": "blocked",
+            "code": code,
+            "canReject": bool(plan),
+            "canReload": code in {"RATE_LIMITED", "SESSION_BUSY"},
+            "id": plan.get("id"),
+        }
 
     def proposal():
         nonlocal checker, loaded
@@ -74,39 +138,116 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                     return {"status": "empty"}
                 result = asyncio.run(checker.open())
                 if result["status"] == "pending":
+                    images.keys.clear()
+                    images.plan_id = result.get("id")
                     for row, item in zip(result["rows"], checker.checked, strict=True):
-                        images.keys[row["bvid"]] = item.cover_key
-                        row["time"] = duration(item.duration)
+                        if isinstance(item, Stale):
+                            item = item.original
+                            if item is None:
+                                continue
+                        if isinstance(item, CheckedFolder):
+                            for m in item.members:
+                                images.keys[m.image_id] = m.cover_key
+                        else:
+                            images.keys[row["bvid"]] = item.cover_key
+                            row["time"] = duration(item.duration)
+                    result["edit"] = edit
                     loaded = result
                 return result
             except SuiError as exc:
-                return {
-                    "status": "blocked",
-                    "code": exc.code,
-                    "canReject": bool(checker and checker.plan),
-                }
+                return blocked(exc.code)
             except Exception:
                 return {"status": "blocked", "code": "BAD_RESPONSE", "canReject": False}
 
+    def folder_contents(index, page, query):
+        # Search the frozen local snapshot. Never accept IDs or URLs from the webview.
+        with guard:
+            if (
+                closed
+                or checker is None
+                or type(index) is not int
+                or not 0 <= index < len(checker.checked)
+                or type(page) is not int
+                or page < 0
+                or not isinstance(query, str)
+            ):
+                raise ValueError("INVALID_REQUEST")
+            item = checker.checked[index]
+            if isinstance(item, Stale):
+                item = item.original
+            if not isinstance(item, CheckedFolder) or item.change.action != "delete_folder":
+                raise ValueError("INVALID_REQUEST")
+            hits = item.members
+            term = query.strip().casefold()
+            if term:
+                hits = [m for m in hits if term in f"{m.title} {m.uploader} {m.label}".casefold()]
+            size = 12
+            return dict(
+                total=len(hits),
+                pages=(len(hits) + size - 1) // size,
+                items=[
+                    dict(
+                        id=m.image_id,
+                        title=m.title,
+                        uploader=m.uploader,
+                        label=m.label,
+                        invalid=m.invalid,
+                        time=duration(m.duration),
+                    )
+                    for m in hits[page * size : (page + 1) * size]
+                ],
+            )
+
+    def save_selection(indices, serial):
+        """Local draft only. WebView callbacks can arrive out of order."""
+        nonlocal edit
+        with guard:
+            if (
+                closed
+                or not loaded
+                or loaded["status"] != "pending"
+                or type(serial) is not int
+                or serial <= edit
+            ):
+                return False
+            edit = serial
+            try:
+                loaded["selected"] = checker.save_selection(indices)
+                loaded["edit"] = serial
+                return True
+            except SuiError:
+                return False
+
     def decide(indices=None):
-        nonlocal loaded
+        nonlocal loaded, deciding
         with guard:
             if closed or checker is None:
                 return {"status": "blocked", "code": "SESSION_BUSY"}
+            deciding = True
             try:
                 if indices is None:
                     loaded = checker.reject()
                 elif loaded and loaded["status"] == "pending":
                     receipt = asyncio.run(checker.execute(indices))
+                    if receipt["status"] == "pending" and not checker.checked:
+                        loaded = None
+                        return blocked(receipt["error"])
                     if receipt["status"] != "pending":
                         loaded = receipt
+                    else:
+                        loaded["selected"] = sorted(indices)
                 else:
                     raise SuiError("ACCESS_DENIED")
+            except SuiError as exc:
+                loaded = None
+                return blocked(exc.code)
             except Exception:
                 loaded = {
                     "status": "blocked",
                     "code": "请重新打开核对台或回查提案状态，勿自动重试。",
                 }
+            finally:
+                deciding = False
             return loaded
 
     def execute(indices):
@@ -121,15 +262,16 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
         nonlocal closed
         closed = True
         images.stopped.set()
+        if loaded and not deciding:
+            # Let the current local save finish. Never await a native dialog.
+            with guard:
+                pass
         if checker is not None:
             checker.cancel()
-        if not guard.acquire(blocking=False):
-            # Loading can end immediately. During a write wait for the journal
-            # to settle; cancelling must not launch the next step.
-            return not loaded
-        guard.release()
+        # During a write wait for the journal; cancellation stops the next group.
+        return not deciding
 
-    win.expose(proposal, decline, images.covers)
+    win.expose(proposal, decline, save_selection, images.covers, folder_contents)
     if enabled or request_id:
         win.expose(execute)
     win.events.closing += closing
