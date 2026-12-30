@@ -40,7 +40,7 @@ async def write(network, cookies, mid, aids, source, target, *, move=False):
         raise SuiError("INVALID_REQUEST")
     if type(move) is not bool or (move and (source is None or target is None)):
         raise SuiError("INVALID_REQUEST")
-    if not 1 <= len(aids) <= 20 or len(set(aids)) != len(aids):
+    if not aids or len(set(aids)) != len(aids):
         raise SuiError("INVALID_REQUEST")
     if len(aids) == 1 and not move:
         return await deal(network, cookies, aids[0], target or source, target is not None)
@@ -69,7 +69,7 @@ class Writer:
         await write(self.network, self.cookies, mid, aids, source, target, move=move)
 
     async def folders(self, items):
-        if not items or len(items) > 20 or not all(item.folder.attr & 2 for item in items):
+        if not items or not all(item.folder.attr & 2 for item in items):
             raise SuiError("INVALID_REQUEST")
         if all(item.change.action == "delete_folder" for item in items):
             fields = {

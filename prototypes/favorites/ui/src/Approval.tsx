@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowRight, CircleCheck, LockKeyhole, Search, ShieldCheck, X } from 'lucide-react'
+import { ArrowDown, ArrowRight, CircleCheck, LockKeyhole, Search, ShieldCheck, X, List, ListChecks, MoveRight, Copy, Plus, MinusCircle, Eraser, FolderPen, FolderX } from 'lucide-react'
 import { Brand } from './Art'
 import { Cover, useCovers } from './Cover'
 import { FolderSummary, FolderIntent, FolderContents, type FolderReader, type FolderAction } from './FolderActions'
@@ -26,15 +26,28 @@ function place(folder:Folder){
   return <div className="place"><bdi>{folder.name}</bdi><small>{folder.visibility} · {folder.id}</small></div>
 }
 
-function routes(rows:VideoRow[]) {
-  const map=new Map<string,{row:VideoRow;count:number}>()
+const tabTypes={
+  move:['移动',MoveRight], copy:['复制',Copy], add:['加入',Plus], remove:['移除收藏',MinusCircle],
+  cleanup:['清理失效',Eraser],rename_folder:['重命名收藏夹',FolderPen],delete_folder:['删除收藏夹',FolderX],
+} as const
+
+const tabKey=(row:Row)=>'bvid' in row && row.target?row.action+'-'+row.target.id:row.action
+
+function tabItems(rows:Row[],picked:Set<string>,pending:boolean) {
+  const actions=new Map<string,{label:string;icon:typeof List;count:number;risk:boolean}>()
   for(const row of rows){
-    const key=[row.action,row.source?.id,row.target?.id].join(':')
-    const item=map.get(key)
-    if(item) item.count++
-    else map.set(key,{row,count:1})
+    const key=tabKey(row)
+    const [name,icon]=tabTypes[row.action]
+    const label='bvid' in row && row.target?name+'到 '+row.target.name:name
+    const item=actions.get(key)
+    if(item)item.count++
+    else actions.set(key,{label,icon,count:1,risk:['delete_folder','remove','cleanup'].includes(row.action)})
   }
-  return [...map.values()]
+  return [
+    {key:'all',label:pending?'全部建议':'全部结果',icon:List,count:rows.length,risk:false},
+    {key:'selected',label:pending?'已勾选':'已核实',icon:ListChecks,count:picked.size,risk:false},
+    ...[...actions].map(([key,item])=>({key,...item}))
+  ]
 }
 
 export function Approval(){
@@ -49,26 +62,62 @@ export function Approval(){
   const pending=state?.status==='pending'
   const [query,search]=useState('')
   const input=useRef<HTMLInputElement>(null)
-  const visible=rows.map((row,i)=>({row,id:String(i),i})).filter(({row})=>!pending ||
+  const [tab,changeTab]=useState('all')
+  // Keep hit targets in place until the pointer is released on the selected tab.
+  const [held,holdRows]=useState<Set<string>>()
+  const positions=useRef(new Map<string,number>())
+  const marked=pending?picked:new Set((state?.results??[]).flatMap((outcome,i)=>outcome==='applied'?[String(i)]:[]))
+  const tabs=tabItems(rows,marked,pending)
+  const allRows=rows.map((row,i)=>({row,id:String(i),i}))
+  const page=allRows.filter(({row,id})=>tab==='all'||(tab==='selected'?(held??marked).has(id):tabKey(row)===tab))
+  const visible=page.filter(({row})=>!pending ||
     ('bvid' in row ? [row.title,row.uploader,row.bvid,row.source?.name,row.target?.name,labels[row.action]] :
       [row.source.name,row.newTitle,row.source.id,row.source.visibility])
       .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const ids=visible.map(v=>v.id)
   const editing=pending && !busy && !expired
   const enabled=!!(state?.interactive || state?.enabled) && !!api.execute
-  const folders=rows.filter((r):r is FolderAction=>!('bvid' in r))
-  const deleting=folders[0]?.action==='delete_folder'
-  const affected=deleting?folders.reduce((n,f,i)=>picked.has(String(i))?n+f.count:n,0):0
-  const groups=routes(rows.filter((r):r is VideoRow=>'bvid' in r))
-  const image=useCovers(api,visible.flatMap(({row})=>'bvid' in row?[row.bvid]:[]))
+  const first=page[0]?.row
+  const oneAction=first && page.every(({row})=>row.action===first.action)?first.action:null
+  const folders=page.filter(({row})=>!('bvid' in row))
+  const pagePicks=folders.filter(({id})=>marked.has(id))
+  const summary=(pagePicks.length?pagePicks:folders).map(({row})=>row as FolderAction)
+  const scope=pagePicks.length?(pending?'本页已选':'本页已核实'):'当前页面'
+  const deletions=allRows.flatMap(({row,id})=>row.action==='delete_folder' && picked.has(id)?[row]:[])
+  const affected=deletions.reduce((n,r)=>n+r.count,0)
+  const [near,setNear]=useState<string[]>([])
+  const image=useCovers(api,near)
   const applied=state?.results?.filter(r=>r==='applied').length??0
-  const scope=pending && picked.size ? '当前所选' : !pending && applied ? '已核实' : '整份提案'
-  const summary=folders.filter((_,i)=>pending ? !picked.size||picked.has(String(i)) : !applied||state?.results?.[i]==='applied')
   const skipped=state?.results?.filter(r=>r==='skipped').length??0
-  const picker=usePicker(editing?ids:[],picked,pick)
+  const route=first && 'bvid' in first && page.every(({row})=>'bvid' in row && tabKey(row)===tabKey(first)&&
+    row.source?.id===first.source?.id)?first:null
+  const heading=!pending&&rows.length?'整理结果':tab==='selected'?'已勾选':oneAction==='delete_folder'?'删除收藏夹':
+    oneAction==='rename_folder'?'重命名收藏夹':oneAction==='cleanup'?'清理失效收藏':
+    tab!=='all'&&oneAction?tabTypes[oneAction][0]:'核对收藏'
+  const picker=usePicker(editing?ids:[],picked,pick,undefined,holdRows)
+  useEffect(()=>{
+    const root=picker.list.current
+    if(!root)return
+    const seen=new Set<Element>()
+    const observer=new IntersectionObserver(entries=>{
+      for(const entry of entries){
+        if(entry.isIntersecting)seen.add(entry.target)
+        else seen.delete(entry.target)
+      }
+      setNear([...seen].map(el=>el.getAttribute('data-bv')!))
+    },{root,rootMargin:'160px 0px'})
+    root.querySelectorAll('[data-bv]').forEach(el=>observer.observe(el))
+    return ()=>observer.disconnect()
+  },[rows,query,pending,tab,ids.join(',')])
   const selected=ids.filter(id=>picked.has(id)).length
   const removalCount=rows.filter((row,i)=>picked.has(String(i)) && ['remove','cleanup'].includes(row.action)).length
   const actionable=editing && enabled
+  function switchTo(key:string){
+    if(busy)return
+    if(!query)positions.current.set(tab,picker.list.current?.scrollTop??0)
+    search('');changeTab(key);setNear([])
+    requestAnimationFrame(()=>picker.list.current?.scrollTo(0,positions.current.get(key)??0))
+  }
   function filter(s:string){search(s);picker.list.current?.scrollTo(0,0)}
   useEffect(()=>{
     function key(e:KeyboardEvent) {
@@ -84,7 +133,11 @@ export function Approval(){
     wait(true)
     try{
       const res=await op()
-      if(res.canReload){remember([]);pick(new Set());search('')}
+      if(res.canReload || res.status!=='pending'){
+        pick(new Set());search('');changeTab('all');setNear([]);positions.current.clear()
+        picker.list.current?.scrollTo(0,0)
+      }
+      if(res.canReload)remember([])
       if (res.rows) remember(res.rows)
       if (res.status!=='pending' || res.rows) update(res)
     }catch{update({status:'blocked',code:'请回查状态，不要重复提交。'})}
@@ -100,39 +153,58 @@ export function Approval(){
   return <main className="approval">
     <aside className="rail flex flex-col">
       <Brand/>
-      <div className="routes min-h-0 overflow-auto">
-        {!!folders.length && <FolderSummary rows={summary} scope={scope}/>}
-        {groups.map(({row,count},i)=><section key={i}>
-          <h2 className={row.target?'':'danger'}>{labels[row.action]}<span>{count} 条</span></h2>
-          {row.source && place(row.source)}
-          {row.source && row.target && <ArrowDown size={16}/>}
-          {row.target && place(row.target)}
-        </section>)}
-      </div>
+      {!!rows.length && <nav className="review-nav min-h-0 overflow-auto">
+        <div role="tablist" aria-label="整理项目" aria-orientation="vertical">
+          {tabs.map(({key,label,icon:Icon,count,risk},i)=><div key={key}>
+            {i===2&&<div className="nav-label">按操作查看</div>}
+            <button role="tab" id={'tab-'+key} aria-selected={tab===key} aria-controls="intent-list"
+              aria-current={tab===key||undefined} className={'nav-item'+(risk?' risk':'')}
+              title={label} disabled={busy} onClick={()=>switchTo(key)}
+              onKeyDown={e=>{
+                if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
+                e.preventDefault()
+                const pos=e.key==='Home'?0:e.key==='End'?tabs.length-1:(i+(e.key==='ArrowDown'?1:-1)+tabs.length)%tabs.length
+                switchTo(tabs[pos].key)
+                document.getElementById('tab-'+tabs[pos].key)?.focus()
+              }}>
+              <Icon/><bdi>{label}</bdi><small>{count}</small>
+            </button>
+          </div>)}
+        </div>
+        <div className="routes">
+          {!!folders.length && oneAction && <FolderSummary rows={summary} scope={scope}/>}
+          {route && <section>
+            <h2 className={route.target?'':'danger'}>{labels[route.action]}<span>{page.length} 条</span></h2>
+            {route.source && place(route.source)}
+            {route.source && route.target && <ArrowDown size={16}/>}
+            {route.target && place(route.target)}
+          </section>}
+        </div>
+      </nav>}
       <div className="mt-auto"/>
       <div className="offline">{pending&&!enabled?<><LockKeyhole size={17}/>只读核对</>:
         <><ShieldCheck size={17}/>{pending?'由你确认执行':'本机审批台'}</>}</div>
     </aside>
     <section className="workspace">
-      <header><h1>{!pending&&rows.length?'整理结果':deleting?'删除收藏夹':folders.length?'重命名收藏夹':rows[0]?.action==='cleanup'?'清理失效收藏':'核对收藏'}<small>{rows.length||''}</small></h1>
+      <header><h1>{heading}<small>{page.length||''}</small></h1>
         {pending && <div className="search"><Search size={16}/>
-          <input id="search" ref={input} value={query} onChange={e=>filter(e.target.value)} placeholder={folders.length?'收藏夹名称、夹号':'标题、BV 号、收藏夹'}/>
+          <input id="search" ref={input} value={query} onChange={e=>filter(e.target.value)} placeholder={folders.length===page.length?'收藏夹名称、夹号':'标题、BV 号、收藏夹'}/>
           {query && <button id="clear-search" aria-label="清空搜索" onClick={()=>filter('')}><X size={16}/></button>}</div>}
         {pending && <Clock deadline={state!.deadline!}/>}</header>
-      {pending?<SelectionBar ids={ids} picked={picked} update={pick} disabled={!editing}>
-        {removalCount>0 && <span className="danger">将移除 {removalCount} 条</span>}
-        {deleting && picked.size>0 && <span className="danger">影响 {affected} 条收藏</span>}
+      {pending?<SelectionBar ids={ids} picked={picked} update={pick} disabled={!editing} globalCount>
+        {!!deletions.length?<span className="danger">删 {deletions.length} 个夹 · {affected} 条收藏</span>:
+          removalCount>0 && <span className="danger">将移除 {removalCount} 条</span>}
       </SelectionBar>:<div className="intro" id="outcome" data-status={state?.status}>
         {state?.canReload?'B 站暂时限流，未发送写入。请稍后重新核对原提案。':state?.status==='applied'
           ? <><CircleCheck size={18}/>已核实 {applied} 项{skipped?'，跳过 '+skipped+' 项':''}</>
           : state ? results[state.status] : '正在读取视频和收藏夹…'}　{state?.code || state?.error}
       </div>}
-      <div className="rows" tabIndex={-1} ref={picker.list} {...(editing?picker.events:{})}>
-        {pending && !visible.length && <div className="empty">{folders.length?'没有匹配的收藏夹':'没有匹配的视频'}</div>}
+      <div id="intent-list" role="tabpanel" aria-labelledby={'tab-'+tab} className="rows" tabIndex={-1} ref={picker.list} {...(editing?picker.events:{})}>
+        {!!rows.length && !visible.length && <div className="empty">{tab==='selected'&&!query?(pending?'还没有勾选项目':'没有已核实项目'):'没有匹配的项目'}</div>}
         {visible.map(({row,i,id})=>{
           const danger=['cleanup','remove'].includes(row.action)
           const outcome=state?.results?.[i]??''
-          return <div key={id} className={'intent '+('bvid' in row?'':'folder-action ')+(picked.has(id)&&pending?'picked':'')} data-video={pending?id:undefined}>
+          return <div key={id} className={'intent '+('bvid' in row?'':'folder-action ')+(picked.has(id)&&pending?'picked':'')} data-video={pending?id:undefined} data-bv={'bvid' in row?row.bvid:undefined}>
             {pending?<Tick id={'accept-'+id} label={'选择 '+('bvid' in row?row.bvid:row.source.name)} on={picked.has(id)} disabled={busy||expired}
               click={e=>{if(!e.detail)picker.toggle(id,e.shiftKey)}}/>
               :<span className={'outcome '+outcome}>{outcomes[outcome]}</span>}
@@ -147,7 +219,7 @@ export function Approval(){
               <div className="why"><bdi>{row.reason}</bdi></div>
             </div>
             {pending && <div className="marquee-origin filler"/>}
-            {groups.length>1 && <div className="route">
+            {!route && <div className="route">
               <b className={danger?'danger':''}>{labels[row.action]}</b>
               <div>
                 {row.source && <bdi title={row.source.visibility+' · '+row.source.id}>{row.source.name}</bdi>}
@@ -163,13 +235,13 @@ export function Approval(){
       </div>
       <footer>
         <span className="muted">{busy?'正在处理，请稍候…':expired && pending?'已过期，未执行':
-          pending && picked.size>selected?'另有 '+(picked.size-selected)+' 项已选，清空搜索可核对':
+          pending && picked.size>selected?<button className="review-link" onClick={()=>switchTo('selected')}>另选了 {picked.size-selected} 项 · 查看全部</button>:
           state?.id?'提案 '+state.id.slice(0,8).toUpperCase():''}</span>
         <div className="flex-1"/>
-        {(pending||state?.canReject)&&<button className="quiet" disabled={busy} onClick={()=>run(api.decline)}>拒绝提案</button>}
+        {(pending||state?.canReject)&&<button id="decline" className="quiet" disabled={busy} onClick={()=>run(api.decline)}>拒绝提案</button>}
         {state?.canReload&&<button id="retry-load" className="primary" disabled={busy} onClick={()=>run(api.proposal)}>重新核对</button>}
-        {pending&&<button id="execute" className={'primary'+(removalCount||deleting?' destructive':'')} disabled={!actionable || !picked.size || selected!==picked.size}
-          onClick={()=>run(()=>api.execute!([...picked].map(Number)))}>{busy?'处理中…':enabled?deleting?'删除 '+picked.size+' 个收藏夹…':'确认执行 '+picked.size+' 项…':'只读核对'}</button>}
+        {pending&&<button id="execute" className={'primary'+(removalCount||deletions.length?' destructive':'')} disabled={!actionable || !picked.size}
+          onClick={()=>run(()=>api.execute!([...picked].map(Number)))}>{busy?'处理中…':enabled?deletions.length&&deletions.length===picked.size?'删除 '+picked.size+' 个收藏夹…':'确认执行 '+picked.size+' 项…':'只读核对'}</button>}
       </footer>
     </section>
     {details && <FolderContents api={api} {...details} close={()=>show(undefined)}/>}

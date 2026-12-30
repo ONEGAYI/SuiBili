@@ -193,8 +193,11 @@ def test_local_only_approval(tmp_path, monkeypatch):
             d.click("#search")
             d.cdp("Input.insertText", text="BV0123456780")
             d.wait("document.querySelectorAll('.intent').length===1")
-            assert d.js("document.querySelector('#execute').disabled")
-            d.click("#clear-search")
+            assert d.js(
+                "!document.querySelector('#execute').disabled && document.querySelector('#picked').dataset.count==='2'"
+            )
+            d.click(".review-link")
+            d.wait("document.querySelector('#tab-selected').getAttribute('aria-selected')==='true'")
             d.selected(2)
             d.shot("cleanup-mock")
             d.click("#execute")
@@ -225,7 +228,7 @@ def test_mixed_drag_in_readonly():
 
     class Mixed:
         enabled = False
-        checked = (SimpleNamespace(cover_key=None, duration=125),) * 20
+        checked = (SimpleNamespace(cover_key=None, duration=125),) * 242
 
         def cancel(self):
             pass
@@ -233,12 +236,13 @@ def test_mixed_drag_in_readonly():
         async def open(self):
             source = {"name": "技术", "id": "11", "visibility": "私密"}
             target = {"name": "实用技能", "id": "12", "visibility": "公开"}
+            second = {"name": "知识与灵感", "id": "13", "visibility": "公开"}
             rows = [
                 dict(
                     bvid=f"BV{i:010d}",
                     action=action,
                     source=source,
-                    target=None if action == "remove" else target,
+                    target=None if action == "remove" else (target if i < 162 else second),
                     reason="可以按步骤练习的教程" if action != "remove" else "已有新版课程",
                     title=[
                         "用手机拍出层次感：从构图到用光",
@@ -248,7 +252,7 @@ def test_mixed_drag_in_readonly():
                     uploader="摄影教室",
                     invalid=None,
                 )
-                for i, action in enumerate(["copy", "remove"] + ["move"] * 18)
+                for i, action in enumerate(["copy", "remove"] + ["move"] * 240)
             ]
             return dict(status="pending", rows=rows, deadline=int(time.time() + 300), enabled=False)
 
@@ -260,7 +264,7 @@ def test_mixed_drag_in_readonly():
         try:
             assert w.events.loaded.wait(12)
             d = Driver(w)
-            d.wait("document.querySelectorAll('.intent').length===20")
+            d.wait("document.querySelectorAll('.intent').length===242")
             d.fits()
             assert not d.js("'execute' in window.pywebview.api")
             d.mouse("Pressed", d.point("#accept-0"))
@@ -280,6 +284,29 @@ def test_mixed_drag_in_readonly():
             d.mouse("Released", b)
             d.selected(3)
             d.shot("mixed-review")
+            d.click("#tab-move-12")
+            d.wait("document.querySelectorAll('.intent').length===160")
+            d.selected(1)
+            d.click("#invert")
+            d.selected(159)
+            d.click("#clear")
+            d.selected(0)
+            assert d.js("document.querySelector('#picked').dataset.count==='2'")
+            d.click("#tab-move-13")
+            d.wait("document.querySelectorAll('.intent').length===80")
+            d.selected(0)
+            d.click("#accept-162")
+            d.click("#tab-selected")
+            d.selected(3)
+            start, stop = d.point("#accept-0"), d.point("#accept-162")
+            d.mouse("Pressed", start)
+            d.mouse("Moved", stop)
+            d.mouse("Released", stop)
+            d.wait("document.querySelector('#picked').dataset.count==='0'")
+            d.click("#tab-all")
+            d.wait("document.querySelectorAll('.intent').length===242")
+            d.key("a", ctrl=True)
+            d.selected(242)
             w.resize(820, 550)
             d.wait("innerWidth<=830")
             d.fits()
@@ -287,6 +314,9 @@ def test_mixed_drag_in_readonly():
                 "[...document.querySelectorAll('.intent')].every(el=>el.scrollWidth<=el.clientWidth+1)"
             )
             d.shot("mixed-narrow")
+            assert d.js(
+                "[...document.querySelectorAll('[role=tab] bdi')].every(el=>el.scrollWidth<=el.clientWidth+1)"
+            )
         except Exception as e:
             errors.append(e)
         finally:
@@ -297,7 +327,7 @@ def test_mixed_drag_in_readonly():
         raise errors[0]
 
 
-@pytest.mark.parametrize("mode", ["delete", "rename"])
+@pytest.mark.parametrize("mode", ["delete", "rename", "tabs"])
 def test_folder_actions(tmp_path, monkeypatch, mode):
     """Real stdio handoff and native desk, with a fake account and offline network only."""
     import webview
@@ -311,6 +341,7 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
     from suibili.network import Network
 
     assert isolated()
+    tabs = mode == "tabs"
     delete = mode == "delete"
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
     Store(tmp_path).save(
@@ -339,11 +370,16 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
         dict(
             source=100 + i,
             reason=why,
-            action=mode + "_folder",
+            action="delete_folder" if delete else "rename_folder",
             **({} if delete else {"new_title": new}),
         )
         for i, (_, new, _, why) in enumerate(rows)
     ]
+    if tabs:
+        proposals[2:] = [
+            dict(source=102, reason="旧清单已备份。", action="delete_folder"),
+            dict(source=103, reason="已转到新目录。", action="delete_folder"),
+        ]
     key = asyncio.run(client(tmp_path, items=proposals))
     posts = []
     decisions = []
@@ -355,7 +391,10 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
         if req.method == "POST":
             form = parse_qs(req.content.decode())
             posts.append(op)
-            if delete:
+            if tabs and op == "del":
+                assert form["media_ids"] == ["102"]
+                del by_id[102]
+            elif delete:
                 assert form["media_ids"] == ["100,102"]
                 del by_id[100], by_id[102]
             else:
@@ -424,7 +463,9 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
     def confirm(hwnd, text, caption, flags):
         assert hwnd and flags & win32con.MB_DEFBUTTON2
         assert "旧版剪辑素材" in text and "设计参考" in text and "旅行备忘" not in text
-        if delete:
+        if tabs:
+            assert "删除" in text and "重命名" in text and "镜头与调色" in text
+        elif delete:
             assert "删除" in text and "46" in text and "不删除" in text and "仅能核实编号" in text
         else:
             assert "镜头与调色" in text and "构图与灵感" in text
@@ -443,6 +484,51 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
                 d.wait("!!document.querySelector('#retry-load')")
                 d.click("#retry-load")
             d.wait("document.querySelectorAll('.folder-action').length===4")
+            if tabs:
+                d.wait("document.querySelectorAll('[role=tab]').length>=4")
+                assert not d.js("document.body.innerText.includes('批')")
+                d.click("#tab-delete_folder")
+                d.wait("document.querySelectorAll('.folder-action').length===2")
+                d.click("#contents-2")
+                d.wait("document.querySelectorAll('dialog[open] .member').length===3")
+                d.click("#member-close")
+                d.wait("!document.querySelector('dialog')")
+                d.click("#accept-2")
+                d.selected(1)
+                d.click("#tab-rename_folder")
+                d.wait("!!document.querySelector('#accept-0')")
+                d.click("#accept-0")
+                d.selected(1)
+                d.shot("tabs-rename")
+                assert d.js(
+                    "document.querySelector('#picked').dataset.count==='2' && document.querySelector('#tab-selected small').textContent==='2'"
+                )
+                d.click("#tab-selected")
+                d.wait("document.querySelectorAll('.intent').length===2")
+                d.selected(2)
+                assert d.js("document.querySelector('#execute').disabled===false")
+                d.fits()
+                d.shot("tabs-selected")
+                d.click("#tab-delete_folder")
+                d.wait("document.querySelector('#accept-2')?.getAttribute('aria-checked')==='true'")
+                w.resize(820, 550)
+                d.wait("innerWidth<=830")
+                d.fits()
+                d.shot("tabs-delete-narrow")
+                d.click("#execute")
+                d.wait("document.querySelector('#execute')?.disabled===false")
+                assert not posts and len(decisions) == 1
+                d.click("#execute")
+                d.wait("document.querySelector('#outcome')?.dataset.status==='applied'")
+                assert len(decisions) == 2 and posts == ["edit", "del"]
+                assert asyncio.run(client(tmp_path, key))["results"] == [
+                    "applied",
+                    "skipped",
+                    "applied",
+                    "skipped",
+                ]
+                d.shot("tabs-done")
+                return
             d.fits()
             assert not posts and d.js("document.querySelector('#execute').disabled")
             d.key("a", ctrl=True)
@@ -478,7 +564,9 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
                 d.click("#search")
                 d.cdp("Input.insertText", text="调色")
                 d.wait("document.querySelectorAll('.folder-action').length===1")
-                assert d.js("document.querySelector('#execute').disabled")
+                assert d.js(
+                    "!document.querySelector('#execute').disabled && document.querySelector('.review-link').innerText.includes('1 项')"
+                )
                 d.click("#clear-search")
             w.resize(820, 550)
             d.wait("innerWidth<=830")

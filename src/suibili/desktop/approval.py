@@ -28,49 +28,70 @@ def _video_confirmation(items):
     by_source = Counter(
         r.change.source for r in items if r.change.action in {"remove", "cleanup", "move"}
     )
-    for fid, n in by_source.items():
+    for fid, n in list(by_source.items())[:5]:
         folder = next(r.folders[fid][0] for r in items if r.change.source == fid)
         label = "".join(c for c in folder if c.isprintable())[:30]
         text += f"从「{label}」({fid}) 移出 {n} 条\n"
+    if len(by_source) > 5:
+        text += f"另有 {len(by_source) - 5} 个来源夹，详见审批台。\n"
     if any(r.change.action in ("remove", "cleanup") for r in items):
         text += "移除后不保证可以恢复。\n"
-    text += "\n" + "  ".join(r.change.bvid for r in items) + "\n\n允许本次写入并执行所选变更？"
+    preview = "  ".join(r.change.bvid for r in items[:6])
+    if len(items) > 6:
+        preview += f" 等 {len(items)} 条（以审批台勾选清单为准）"
+    text += "\n" + preview
     return text
 
 
-def _folder_confirmation(items):
+def _folder_confirmation(items, videos):
     delete = items[0].change.action == "delete_folder"
     count = sum(x.folder.count for x in items)
     if delete:
-        text = (
-            f"将删除 {len(items)} 个收藏夹和其中的 {count} 条收藏关系。\n"
-            "不删除视频作品，也不移除其他夹中的收藏。此操作无法在审批台撤销。\n"
+        folders = {item.change.source for item in items}
+        leaving = sum(
+            r.change.action in {"move", "remove", "cleanup"} and r.change.source in folders
+            for r in videos
         )
+        text = (
+            f"先处理选中的视频，再删除 {len(items)} 个收藏夹。夹内剩余 {count - leaving} 条收藏也会一并移除。\n"
+            if leaving
+            else f"将删除 {len(items)} 个收藏夹和其中的 {count} 条收藏关系。\n"
+        )
+        text += "不删除视频作品，也不移除其他夹中的收藏。此操作无法在审批台撤销。\n"
         unlisted = sum(m.unlisted for i in items for m in i.members)
         if unlisted:
             text += f"其中 {unlisted} 条仅能核实编号，平台未提供标题。\n"
     else:
         text = f"将重命名 {len(items)} 个收藏夹，保留原公开性和收藏内容。\n"
-    for item in items:
+    for item in items[:8]:
         name = "".join(c for c in item.folder.title if c.isprintable())
         target = "" if delete else f" → 「{item.change.new_title}」"
         visibility = "私密" if item.folder.attr & 1 else "公开"
-        text += f"\n「{name}」{target} · {visibility} · {item.folder.count} 条 ({item.change.source})"
-    return text + "\n\n允许本次写入并执行所选变更？"
+        text += (
+            f"\n「{name}」{target} · {visibility} · {item.folder.count} 条 ({item.change.source})"
+        )
+    if len(items) > 8:
+        text += f"\n另有 {len(items) - 8} 个收藏夹，以审批台勾选清单为准。"
+    return text
+
+
+def confirmation_text(items):
+    videos = [r for r in items if not isinstance(r, CheckedFolder)]
+    sections = [_video_confirmation(videos)] if videos else []
+    for action in ("rename_folder", "delete_folder"):
+        selected = [r for r in items if r.change.action == action]
+        if selected:
+            sections.append(_folder_confirmation(selected, videos))
+    return "\n\n".join(sections) + f"\n\n允许本次写入并执行全部 {len(items)} 项所选变更？"
 
 
 def native_confirmation(window, items):
     import win32con
     import win32gui
 
-    text = (
-        _folder_confirmation(items)
-        if isinstance(items[0], CheckedFolder)
-        else _video_confirmation(items)
-    )
     result = win32gui.MessageBox(
         window.native.Handle.ToInt64(),
-        text,
+        confirmation_text(items),
         "SuiBili · 修改真实收藏",
         win32con.MB_YESNO | win32con.MB_ICONWARNING | win32con.MB_DEFBUTTON2,
     )
@@ -86,6 +107,16 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
     guard = Lock()
     closed = False
     loaded = None
+
+    def blocked(code):
+        plan = checker.plan if checker and checker.plan else {}
+        return {
+            "status": "blocked",
+            "code": code,
+            "canReject": bool(plan),
+            "canReload": code == "RATE_LIMITED",
+            "id": plan.get("id"),
+        }
 
     def proposal():
         nonlocal checker, loaded
@@ -105,7 +136,8 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                     return {"status": "empty"}
                 result = asyncio.run(checker.open())
                 if result["status"] == "pending":
-                    images.plan_id = result["id"]
+                    images.keys.clear()
+                    images.plan_id = result.get("id")
                     for row, item in zip(result["rows"], checker.checked, strict=True):
                         if isinstance(item, CheckedFolder):
                             for m in item.members:
@@ -116,12 +148,7 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                     loaded = result
                 return result
             except SuiError as exc:
-                return {
-                    "status": "blocked",
-                    "code": exc.code,
-                    "canReject": bool(checker and checker.plan),
-                    "canReload": exc.code == "RATE_LIMITED",
-                }
+                return blocked(exc.code)
             except Exception:
                 return {"status": "blocked", "code": "BAD_RESPONSE", "canReject": False}
 
@@ -174,9 +201,7 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                     receipt = asyncio.run(checker.execute(indices))
                     if receipt["status"] == "pending" and not checker.checked:
                         loaded = None
-                        return dict(
-                            status="blocked", canReload=True, canReject=True, code=receipt["error"]
-                        )
+                        return blocked(receipt["error"])
                     if receipt["status"] != "pending":
                         loaded = receipt
                 else:

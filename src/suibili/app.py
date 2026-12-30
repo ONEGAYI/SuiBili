@@ -3,7 +3,7 @@
 import os
 import shutil
 from collections.abc import Awaitable, Callable
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, ParamSpec
 
@@ -12,6 +12,7 @@ from .auth import Session
 from .contracts import ReadingApi, SuiError
 from .cover_links import CoverLinks
 from .cursors import PrivateCursors
+from .favorite_hints import RecentFavorites
 from .media import check_resolver
 from .network import Api, Network
 from .network.api import track_expiry
@@ -154,6 +155,7 @@ async def list_videos(
     limit: int = 10,
     cursor: str | None = None,
     include_cover: bool = False,
+    recent: RecentFavorites | None = None,
 ) -> Result:
     if source not in {"history", "toview", "favorites"} or (
         target is not None and source != "favorites"
@@ -163,16 +165,37 @@ async def list_videos(
     from . import library
 
     scope = PrivateCursors(cookies["SESSDATA"], f"{source}:{target}")
+    position = scope.open(cursor) if cursor is not None else None
+    directory = (
+        recent.directory_for(cursor)
+        if recent and source == "favorites" and target is None
+        else None
+    )
+    remember = None
+    if recent and source == "favorites" and target is not None and _permitted("favorite_proposals"):
+        try:
+            space = await auth.note_space(expected_ticket=cookies["SESSDATA"])
+        except SuiError:
+            # A legacy/unbound session may read its list without a proposal partition.
+            pass
+        else:
+            remember = partial(recent.remember, space, target)
+
     result = await library.list_videos(
         Api(Network(), cookies, on_expired=auth.expire_if_current),
         source=source,
         target=target,
         limit=limit,
-        cursor=scope.open(cursor) if cursor is not None else None,
+        cursor=position,
         include_cover=include_cover,
+        remember=remember,
+        directory=directory,
     )
     if result.get("next_cursor") is not None:
         result["next_cursor"] = scope.seal(result["next_cursor"])
+    if directory is not None:
+        directory.cursor = result["next_cursor"]
+        recent.directory = directory if directory.cursor else None
     return result
 
 

@@ -176,7 +176,8 @@ async def test_mcp_folder_visibility_uses_existing_grant_and_pages(tmp_path, mon
             for i, attr in enumerate((0, 1, 8, 9))
         ]
     }
-    read = AsyncMock(side_effect=[profile, folders, profile, folders])
+    changed = {"list": [dict(row, title="新标题") for row in folders["list"]]}
+    read = AsyncMock(side_effect=[profile, folders, profile, changed])
     monkeypatch.setattr(app.Api, "get", read)
     access = AsyncMock(return_value={"SESSDATA": "unit-test"})
     monkeypatch.setattr(app.Session, "cookies", access)
@@ -189,7 +190,14 @@ async def test_mcp_folder_visibility_uses_existing_grant_and_pages(tmp_path, mon
     with mcp_access.override(frozenset({"favorites"})):
         _, first = await service.call_tool("bili_list", args)
         assert first["next_cursor"]
+        access.return_value = {"SESSDATA": "second"}
+        _, invalid = await service.call_tool("bili_list", {**args, "cursor": first["next_cursor"]})
+        assert invalid == {"error": "INVALID_CURSOR"}
+        access.return_value = {"SESSDATA": "unit-test"}
         _, last = await service.call_tool("bili_list", {**args, "cursor": first["next_cursor"]})
+        assert read.await_args_list == [call("profile"), call("folders", up_mid=9911)]
+        _, refreshed = await service.call_tool("bili_list", args)
+        assert refreshed["items"][0]["title"] == "新标题"
     assert last["next_cursor"] is None
     assert first["items"] + last["items"] == [
         {"media_id": 811 + i, "title": "样例", "media_count": i, "visibility": value}

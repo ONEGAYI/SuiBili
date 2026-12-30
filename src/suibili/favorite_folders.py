@@ -147,16 +147,16 @@ def _folder(row):
     return Folder(row["title"], row["attr"], count)
 
 
-async def _catalog(api, mid, changes, check):
+async def _catalog(api, mid, changes, check, catalog=None):
     check()
-    raw = await api.get("folders", up_mid=mid)
+    raw = catalog if catalog is not None else await api.get("folders", up_mid=mid)
     check()
     records = folder_records(raw, mid, {c.source for c in changes})
-    if changes[0].action == "rename_folder":
+    if any(c.new_title for c in changes):
         taken = {
             r["title"].strip().casefold() for r in raw["list"] if isinstance(r.get("title"), str)
         }
-        require(not any(c.new_title.casefold() in taken for c in changes))
+        require(not any(c.new_title.casefold() in taken for c in changes if c.new_title))
     return {fid: _folder(row) for fid, row in records.items()}
 
 
@@ -209,18 +209,18 @@ async def _index(api, fid, count):
     return catalog
 
 
-async def snapshot(api, mid, changes, check):
+async def snapshot(api, mid, changes, check, *, catalog=None, remember=None):
     """Read each page once, without per-video lookups. Only the local window gets the rows."""
-    folders = await _catalog(api, mid, changes, check)
-    if changes[0].action == "rename_folder":
+    folders = await _catalog(api, mid, changes, check, catalog)
 
-        async def load(c):
-            details = await _detail(api, mid, c.source)
-            f = folders[c.source]
-            require((details.title, details.attr, details.count) == (f.title, f.attr, f.count))
-            return CheckedFolder(c, details)
+    async def load(c):
+        details = await _detail(api, mid, c.source)
+        f = folders[c.source]
+        require((details.title, details.attr, details.count) == (f.title, f.attr, f.count))
+        return CheckedFolder(c, details)
 
-        return tuple((await parallel(changes, load, check)).values())
+    renames = await parallel([c for c in changes if c.action == "rename_folder"], load, check)
+    deletions = [c.source for c in changes if c.action == "delete_folder"]
 
     # Schedule pages across all folders through one bounded reader.
     async def page(key):
@@ -232,15 +232,18 @@ async def snapshot(api, mid, changes, check):
         require(isinstance(rows, list) and len(rows) <= 20)
         if pn * 20 >= folders[fid].count:
             require(data.get("has_more", False) is False)
-        return tuple(_member(row) for row in rows)
+        members = tuple(_member(row) for row in rows)
+        if remember:
+            remember(fid, pn, rows)
+        return members
 
     pages = await parallel(
-        ((fid, pn) for fid, f in folders.items() for pn in range(1, (f.count + 19) // 20 + 1)),
+        ((fid, pn) for fid in deletions for pn in range(1, (folders[fid].count + 19) // 20 + 1)),
         page,
         check,
         width=3,
     )
-    members = {fid: [] for fid in folders}
+    members = {fid: [] for fid in deletions}
     for (fid, _), rows in pages.items():
         members[fid].extend(rows)
     for fid, items in members.items():
@@ -254,27 +257,35 @@ async def snapshot(api, mid, changes, check):
             catalog = await _index(api, fid, count)
             require(known.keys() <= catalog.keys())
             members[fid] = [known.get(k) or _member(raw) for k, raw in catalog.items()]
-    return tuple(CheckedFolder(c, folders[c.source], tuple(members[c.source])) for c in changes)
+    return tuple(
+        renames[c]
+        if c in renames
+        else CheckedFolder(c, folders[c.source], tuple(members[c.source]))
+        for c in changes
+    )
 
 
-async def verify_selection(api, mid, selection, check):
+async def verify_selection(api, mid, selection, check, *, catalog=None, known_members=None):
     """Confirm the selected scope, including same-sized replacements, just before writing."""
-    current = await _catalog(api, mid, [i.change for i in selection], check)
+    current = await _catalog(api, mid, [i.change for i in selection], check, catalog)
     for item in selection:
         f = item.folder
         require(current[item.change.source] == Folder(f.title, f.attr, f.count))
-    if selection[0].change.action == "delete_folder":
+    deletions = [item for item in selection if item.change.action == "delete_folder"]
+    if deletions:
 
         async def index(fid):
+            if known_members is not None and fid in known_members:
+                return known_members[fid]
             return set(await _index(api, fid, current[fid].count))
 
-        indexes = await parallel(current.keys(), index, check)
-        for item in selection:
+        indexes = await parallel([item.change.source for item in deletions], index, check)
+        for item in deletions:
             require(indexes[item.change.source] == {m.key for m in item.members})
 
 
 async def verify_rename(api, mid, item):
-    # The preceding rename in this batch may have taken time; read this form just in time.
+    # An earlier operation may have taken time; read this form just in time.
     require(await _detail(api, mid, item.change.source) == item.folder)
 
 

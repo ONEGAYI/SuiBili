@@ -4,6 +4,7 @@ import re
 
 from .contracts import ReadingApi, SuiError
 from .cover_links import cover_key, cover_url
+from .favorite_hints import Directory
 
 _BVID = re.compile(r"BV[A-Za-z0-9]{10}")
 _HISTORY_BUSINESS = {"archive", "pgc", "cheese"}
@@ -163,7 +164,7 @@ def invalid_candidate(row: dict) -> bool:
 
 
 async def _collection(
-    api: ReadingApi, target: int, limit: int, cursor: str | None
+    api: ReadingApi, target: int, limit: int, cursor: str | None, remember=None
 ) -> tuple[list[dict], str | None]:
     # Unlike history, the folder endpoint uses page numbers. Bind size to prevent gaps.
     size = min(20, limit)
@@ -175,26 +176,34 @@ async def _collection(
     if len(rows) > size or not isinstance(has_more, bool):
         raise SuiError("BAD_RESPONSE")
     items = [dict(_video(row), invalid_candidate=invalid_candidate(row)) for row in rows]
+    if remember:
+        remember(rows, (page - 1) * size)
     return items, f"{prefix}:{page + 1}" if rows and has_more else None
 
 
 async def _local_page(
-    api: ReadingApi, source: str, limit: int, cursor: str | None
+    api: ReadingApi, source: str, limit: int, cursor: str | None, directory: Directory | None = None
 ) -> tuple[list[dict], str | None]:
     # Watch Later and the folder index return an entire list. Never persist a snapshot.
     start = _position(cursor, source, 0)
-    if source == "favorites":
+    if source == "favorites" and directory and directory.rows:
+        rows = directory.rows
+        project = _folder
+    elif source == "favorites":
         profile = await api.get("profile")
         if profile.get("isLogin") is False:
             raise SuiError("SESSION_EXPIRED")
         if profile.get("isLogin") is not True or not _positive(profile.get("mid")):
             raise SuiError("BAD_RESPONSE")
-        data = await api.get("folders", up_mid=profile["mid"])
+        rows = _rows(await api.get("folders", up_mid=profile["mid"]), "list")
+        if directory is not None:
+            directory.rows = [
+                {k: row.get(k) for k in ("id", "title", "media_count", "attr")} for row in rows
+            ]
         project = _folder
     else:
-        data = await api.get("toview")
+        rows = _rows(await api.get("toview"), "list")
         project = _video
-    rows = _rows(data, "list")
     stop = start + limit
     return [project(row) for row in rows[start:stop]], f"{source}:{stop}" if stop < len(
         rows
@@ -209,6 +218,8 @@ async def list_videos(
     limit: int = 10,
     cursor: str | None = None,
     include_cover: bool = False,
+    remember=None,
+    directory: Directory | None = None,
 ) -> dict:
     """Return one page only. Use the returned cursor unchanged with the same source."""
     if source not in ("history", "toview", "favorites") or not _positive(limit, 30):
@@ -225,9 +236,9 @@ async def list_videos(
     if source == "history":
         items, token = await _history(api, limit, cursor)
     elif target is not None:
-        items, token = await _collection(api, target, limit, cursor)
+        items, token = await _collection(api, target, limit, cursor, remember)
     else:
-        items, token = await _local_page(api, source, limit, cursor)
+        items, token = await _local_page(api, source, limit, cursor, directory)
     if include_cover:
         for item in items:
             item["cover_key"] = cover_key(item["cover_url"])

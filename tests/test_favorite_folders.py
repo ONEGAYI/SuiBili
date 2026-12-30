@@ -88,7 +88,19 @@ class Catalog:
             }
             assert form.pop("csrf") == "mock"
             self.posts.append((path, form))
-            if path == "/x/v3/fav/folder/edit":
+            if path == "/x/v3/fav/resource/move":
+                source, target = int(form["src_media_id"]), int(form["tar_media_id"])
+                for entry in form["resources"].split(","):
+                    aid = int(entry.split(":")[0])
+                    row = next(m for m in self.contents[source] if m["id"] == aid)
+                    self.contents[source].remove(row)
+                    self.contents[target].append(row)
+                for fid in (source, target):
+                    self.rows[fid]["media_count"] = len(self.contents[fid])
+                if self.fail == "replaced":
+                    self.contents[source][0].update(id=999, bvid="BV0000000999")
+                data = 0
+            elif path == "/x/v3/fav/folder/edit":
                 f = self.rows[int(form["media_id"])]
                 f.update(title=form["title"], intro=form["intro"], cover=form["cover"])
                 if self.fail == "cover":
@@ -110,9 +122,27 @@ class Catalog:
             self.reads.append((path.split("/")[-1], fid))
             if path.endswith("/nav"):
                 data = dict(mid=self.mid, isLogin=True)
+            elif path.endswith("/view"):
+                data = dict(
+                    bvid=p["bvid"],
+                    aid=int(p["bvid"][2:]),
+                    title="录像",
+                    owner={"name": "讲者"},
+                    pages=[dict(cid=1, part="示例", duration=110)],
+                )
             elif path.endswith("/list-all"):
                 assert p["up_mid"] == str(self.mid)
                 data = {"count": len(self.rows), "list": list(self.rows.values())}
+                if "rid" in p:
+                    data["list"] = [
+                        dict(
+                            row,
+                            fav_state=int(
+                                any(m["id"] == int(p["rid"]) for m in self.contents[fid])
+                            ),
+                        )
+                        for fid, row in self.rows.items()
+                    ]
                 if self.posts and self.fail == "incomplete":
                     data["list"].pop()
             elif path == "/x/v3/fav/folder/info":
@@ -120,7 +150,12 @@ class Catalog:
             elif path.endswith("/ids"):
                 if self.fail == "rate":
                     return httpx.Response(429)
-                data = [dict(type=m["type"], id=m["id"]) for m in self.contents[fid]]
+                data = [
+                    {"type": m["type"], "id": m["id"]}
+                    if m["id"] in self.unlisted
+                    else {"type": m["type"], "id": m["id"], "bvid": m["bvid"]}
+                    for m in self.contents[fid]
+                ]
             else:
                 assert path == "/x/v3/fav/resource/list" and p["ps"] == "20"
                 if self.fail == "read":
@@ -137,7 +172,7 @@ class Catalog:
         return httpx.Response(200, json={"code": 0, "data": data})
 
     async def reviewer(self, *actions, confirm=lambda _: True, interactive=True):
-        changes = [favorites.FolderChange.model_validate(item) for item in actions]
+        changes = favorites._CHANGES.validate_python(list(actions))
         plan = favorites.Inbox(app.home(), SPACE).submit(changes)
         return await favorites.local_reviewer(
             False, confirm, request_id=plan["id"] if interactive else None
@@ -208,12 +243,15 @@ def test_action_schema_rejects_hidden_and_irrelevant_fields(bad):
 async def test_type_boundaries_and_authorization(catalog):
     action = favorites.FolderChange.model_validate
     a = action(delete())
-    video = favorites.Change(bvid="BV0123456789", source=11, action="remove", reason="整理")
+    # Mixing types is valid. Moving into a destination marked for deletion isn't.
+    video = favorites.Change(
+        bvid="BV0123456789", source=11, target=22, action="move", reason="整理"
+    )
     for invalid in (
         [a, a],
         [a, video],
         [video, a],
-        [a, action(rename(33))],
+        [a, action(rename(22))],
         [action(rename()), action(rename(33))],
     ):
         with pytest.raises(SuiError):
@@ -262,6 +300,79 @@ async def test_private_rename_preserves_metadata_and_does_not_fetch_any_videos(c
         ),
     ]
     assert not any(op in {"list", "ids"} for op, _ in catalog.reads)
+
+
+async def test_one_mcp_call_rename_delete_and_video_in_any_order(catalog, monkeypatch):
+    opened = []
+    monkeypatch.setattr(
+        desktop, "request_review", lambda key, home: opened.append(key) or "requested"
+    )
+    with mcp_access.override(frozenset({"favorites", "favorite_proposals"})):
+        srv = server.make_server()
+        schema = next(t.inputSchema for t in await srv.list_tools() if t.name == "bili_fav_propose")
+        assert set(schema["properties"]) == {"changes", "open_review"}
+        video = dict(action="remove", bvid="BV0000000001", source=22, reason="只选中其他页")
+        _, plan = await srv.call_tool(
+            "bili_fav_propose", {"changes": [delete(44), video, rename(33)]}
+        )
+        assert opened == [plan["id"]]
+        confirms = []
+        view = await favorites.local_reviewer(
+            False, lambda items: confirms.append(items) or True, request_id=plan["id"]
+        )
+        result = await view.open()
+        assert [r["action"] for r in result["rows"]] == ["delete_folder", "remove", "rename_folder"]
+        assert len(view.checked[0].members) == 3
+        assert catalog.reads.count(("list-all", 0)) == 1
+        receipt = await view.execute([2, 0])
+        assert receipt["results"] == ["applied", "skipped", "applied"]
+        assert len(confirms) == 1 and len(confirms[0]) == 2
+        assert catalog.rows[33]["title"] == "新名称" and 44 not in catalog.rows
+        assert 22 in catalog.rows
+
+
+@pytest.mark.parametrize("case", ["rename", "delete", "replaced"])
+async def test_move_and_handle_same_source_once_with_one_consent(catalog, case):
+    from suibili.desktop import approval
+
+    prompts = []
+    view = await catalog.reviewer(
+        rename(44) if case == "rename" else delete(44),
+        dict(action="move", source=44, target=33, reason="保留这一条", bvid="BV0000000001"),
+        confirm=lambda items: prompts.append(approval.confirmation_text(items)) or True,
+    )
+    await view.open()
+    assert catalog.reads.count(("list", 44)) == 1
+    catalog.fail = case
+    result = await view.execute([0, 1])
+    assert len(prompts) == 1
+    assert [m["id"] for m in catalog.contents[33]] == [1]
+    assert catalog.reads.count(("list", 44)) == 1
+    if case == "rename":
+        assert catalog.rows[44]["title"] == "新名称"
+        assert result["results"] == ["applied", "applied"]
+    else:
+        assert "剩余 2 条" in prompts[0]
+        # One index for preview, one for preflight and one after moving.
+        assert catalog.reads.count(("ids", 44)) <= 3
+        if case == "replaced":
+            assert result["results"] == ["not_sent", "applied"]
+            assert len(catalog.posts) == 1 and 44 in catalog.rows
+        else:
+            assert result["results"] == ["applied", "applied"]
+            assert 44 not in catalog.rows
+
+
+async def test_more_than_one_page_of_folders_is_still_one_decision(catalog):
+    ids = range(100, 124)
+    for i in ids:
+        catalog.rows[i] = catalog.folder(i, 2, f"历史 {i}", 0)
+        catalog.contents[i] = []
+    view = await catalog.reviewer(*(delete(i) for i in ids))
+    assert len((await view.open())["rows"]) == 24
+    result = await view.execute(list(range(24)))
+    assert result["results"] == ["applied"] * 24
+    assert len(catalog.posts) == 1
 
 
 async def test_hidden_members_are_shown_by_numeric_id_and_rechecked(catalog):

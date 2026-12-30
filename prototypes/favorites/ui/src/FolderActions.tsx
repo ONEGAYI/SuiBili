@@ -30,7 +30,7 @@ export function FolderSummary({rows,scope}: {rows:FolderAction[];scope:string}) 
     <p><strong>{rows.length}</strong> 个收藏夹</p>
     <p><strong>{total}</strong> 条收藏</p>
     {!!invalid && <div>含 {invalid} 条失效视频</div>}
-    <div>{deleting?'删除整夹及夹内的收藏关系。不删除作品，不影响其他收藏夹。':'仅更改名称，保留原有收藏、公开性、简介和封面。'}</div>
+    <div>{deleting?'删除整夹及夹内的收藏关系。不删除作品，不影响其他收藏夹。':'改名会保留原有收藏、公开性、简介和封面。'}</div>
   </section>
 }
 
@@ -41,6 +41,7 @@ export function FolderIntent({row,index,show}: {row:FolderAction;index:number;sh
     <Icon className={deleting?'danger':'rename-icon'} size={22}/>
     <div className="intent-text">
       <div className="folder-name">
+        {deleting && <span className="danger text-[13px]">删除整夹</span>}
         <strong><bdi>{row.source.name}</bdi></strong>
         {row.newTitle && <><ArrowRight size={17}/><strong className="replacement"><bdi>{row.newTitle}</bdi></strong></>}
       </div>

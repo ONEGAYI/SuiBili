@@ -462,4 +462,8 @@ async def test_rate_limit_reported_without_sending(box):
     await view.execute([0])
     assert not fake.posts
     assert box.status(key)["error"] == "RATE_LIMITED"
-    assert box.status(key)["status"] == "failed"
+    assert box.status(key)["status"] == "pending"
+    assert not view.checked
+    with pytest.raises(SuiError):
+        await view.execute([0])
+    assert not fake.posts

@@ -10,10 +10,12 @@ from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 from . import app, diagnostics, guide, mcp_access
 from .cover_links import CoverLinks
+from .favorite_hints import RecentFavorites
 
 
 def make_server() -> FastMCP:
     links = CoverLinks()
+    recent = RecentFavorites()
     server = FastMCP(
         "SuiBili",
         instructions=(
@@ -93,6 +95,7 @@ def make_server() -> FastMCP:
                 limit=limit,
                 cursor=cursor,
                 include_cover=include_cover,
+                recent=recent,
             )
             return links.remember(result)
 
@@ -275,9 +278,9 @@ def make_server() -> FastMCP:
         async def bili_fav_propose(
             changes: list[Change | FolderChange], open_review: bool = True
         ) -> app.Result:
-            """投递 1–20 项，自动打开本机审批台。每项需 reason；source/target 是本人收藏夹 media_id。视频项需 bvid，move/copy 需两夹，add 只需目标，remove/cleanup 只需来源。cleanup 仅支持 invalid_candidate=true，单独成单。收藏夹操作不填 bvid；rename_folder 填 source 和 new_title，delete_folder 只填 source，整夹及夹内收藏关系一并删除。仅限本人普通夹，改名、删夹各自单独成批。仅入队时 open_review=false。若未见窗口用 bili_fav_open 重开原单，不重复投递或代批。"""
+            """把相关建议一次放入 changes，自动打开本机审批台。可混合视频和普通收藏夹操作，按操作与去向自动生成标签页；用户自由切换、跨页选择并一次确认。每项填 reason；source/target 是本人收藏夹 media_id。视频项填 bvid，move/copy 需两夹，add 只需目标，remove/cleanup 只需来源。cleanup 仅用于 invalid_candidate=true。rename_folder 填 source 和 new_title；delete_folder 只填 source，整夹及夹内收藏关系一并移除。仅入队时 open_review=false。用 bili_fav_open 重开原单，不重复投递或代批。"""
             with diagnostics.mcp_call():
-                return await propose(changes, open_review=open_review)
+                return await propose(changes, open_review=open_review, recent=recent)
 
         @server.tool(
             annotations=ToolAnnotations(
@@ -291,7 +294,7 @@ def make_server() -> FastMCP:
 
         @server.tool(annotations=offline)
         async def bili_fav_status(plan_id: str) -> app.Result:
-            """回查本机提案的状态和逐项结果，顺序与提案一致。未知或部分完成时不要自动重试。"""
+            """按提案原顺序回查逐项 results。未知或部分完成时不要自动重试。"""
             with diagnostics.mcp_call():
                 return await proposal_status(plan_id)
 
