@@ -86,9 +86,8 @@ def _object(content: bytes) -> dict:
     return body
 
 
-def _data(
-    content: bytes, *, sent_ticket: bool = False, key_lookup: bool = False, media_list: bool = False
-) -> dict:
+def _envelope(content: bytes, *, sent_ticket: bool = False, key_lookup: bool = False) -> dict:
+    """Validate the API status independently of each endpoint's payload type."""
     body = _object(content)
     code = body.get("code")
     if type(code) is not int:
@@ -105,7 +104,13 @@ def _data(
             raise SuiError("SESSION_EXPIRED" if sent_ticket else "LOGIN_REQUIRED")
     elif code != 0:
         raise SuiError("BAD_RESPONSE")
-    data = body.get("data")
+    return body
+
+
+def _data(
+    content: bytes, *, sent_ticket: bool = False, key_lookup: bool = False, media_list: bool = False
+) -> dict:
+    data = _envelope(content, sent_ticket=sent_ticket, key_lookup=key_lookup).get("data")
     if media_list:
         if data is not None and not isinstance(data, list):
             raise SuiError("BAD_RESPONSE")

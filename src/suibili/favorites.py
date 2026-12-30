@@ -479,6 +479,9 @@ class Reviewer:
                         groups.setdefault(route, []).append(i)
                     for group in groups.values():
                         await self._write(api, post, group, results)
+                        if any(results[i] != "applied" for i in group):
+                            final = "uncertain" if "uncertain" in results else "partial"
+                            break
         except Exception as exc:
             # Never retry: a timed-out server may have committed the request.
             error = exc.code if isinstance(exc, SuiError) else "INTERNAL_ERROR"
@@ -496,34 +499,50 @@ class Reviewer:
         items = [self.checked[i] for i in group]
         c = items[0].change
         aids = [r.aid for r in items]
-        expected = [r.folders.copy() for r in items]
+        self._check()
+        for i in group:
+            results[i] = "uncertain"
+        self.inbox.advance(self.plan, "running", "running", results)
+        self._check()
+        lost_ack = None
+        try:
+            await post(self.mid, aids, c.source, c.target, move=c.action == "move")
+        except SuiError as exc:
+            if exc.code not in {"BAD_RESPONSE", "NETWORK_TIMEOUT", "NETWORK_ERROR", "HTTP_ERROR"}:
+                raise
+            # The server may already have committed. Reconcile via GET, never replay a POST.
+            lost_ack = exc
 
-        async def step(adding):
-            self._check()
-            for i in group:
-                results[i] = "uncertain"
-            self.inbox.advance(self.plan, "running", "running", results)
-            self._check()
-            await post(self.mid, aids, c.source, c.target if adding else None)
-            self._check()
+        self._check()
+        try:
             indexes = await folder_indexes(api, self.mid, [r.change for r in items], self._check)
+        except SuiError as exc:
+            if exc.code != "BAD_RESPONSE":
+                raise
+            # An unreadable compact index is not evidence that a video is absent.
+            indexes = {}
 
-            async def read(aid):
-                return await membership(api, self.mid, aid, c, indexes)
+        async def verify(i):
+            item = self.checked[i]
+            # Copy retains the source; a native move must change both memberships.
+            expected = {
+                fid: (title, attr, fid == c.target or c.action == "copy")
+                for fid, (title, attr, _) in item.folders.items()
+            }
+            actual = await membership(api, self.mid, item.aid, c, indexes)
+            if actual != expected and expected.keys() <= indexes.keys():
+                # A folder index can lag the write. Only recheck conflicting rows.
+                self._check()
+                actual = await membership(api, self.mid, item.aid, c, {})
+            if actual == expected:
+                results[i] = "applied"
+            elif c.action == "move" and actual == {**expected, c.source: item.folders[c.source]}:
+                results[i] = "copied"
 
-            actual = await parallel(aids, read, self._check)
-            folder = c.target if adding else c.source
-            for i, aid, state in zip(group, aids, expected, strict=True):
-                state[folder] = (*state[folder][:2], adding)
-                if actual[aid] == state:
-                    results[i] = "copied" if adding and c.action == "move" else "applied"
-            require("uncertain" not in results)
-            self.inbox.advance(self.plan, "running", "running", results)
-
-        if c.target:
-            await step(True)
-        if c.action in {"move", "cleanup", "remove"}:
-            await step(False)
+        await parallel(group, verify, self._check)
+        if lost_ack and "uncertain" in results:
+            raise lost_ack
+        self.inbox.advance(self.plan, "running", "running", results)
 
 
 async def local_reviewer(enabled, confirm, *, request_id=None):
