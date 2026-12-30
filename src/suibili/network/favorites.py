@@ -1,4 +1,4 @@
-"""Typed video changes for the local approval desk."""
+"""Typed video and folder changes for the local approval desk."""
 
 from suibili import diagnostics
 from suibili.contracts import SuiError
@@ -12,12 +12,12 @@ async def _post(network: Network, cookies: dict[str, str], operation: str, field
         raise SuiError("ACCESS_DENIED")
     response = await network._send(
         "POST",
-        "https://api.bilibili.com/x/v3/fav/resource/" + operation,
+        "https://api.bilibili.com/x/v3/fav/" + operation,
         data={**fields, "csrf": cookies["bili_jct"]},
         headers=_cookie_header(("SESSDATA", "bili_jct"), cookies),
     )
     # Batch acknowledgements commonly carry data=0. Only the envelope is relevant;
-    # the reviewer reads the actual memberships to determine each video's outcome.
+    # the reviewer reads the actual state to determine each item's outcome.
     _envelope(response.content, sent_ticket=True)
 
 
@@ -29,7 +29,7 @@ async def deal(network: Network, cookies: dict[str, str], aid: int, folder: int,
         "type": "2",
         "add_media_ids" if add else "del_media_ids": str(folder),
     }
-    await _post(network, cookies, "deal", data)
+    await _post(network, cookies, "resource/deal", data)
 
 
 async def write(network, cookies, mid, aids, source, target, *, move=False):
@@ -47,11 +47,47 @@ async def write(network, cookies, mid, aids, source, target, *, move=False):
         raise SuiError("INVALID_REQUEST")
     fields = {"platform": "web", "resources": ",".join(f"{v}:2" for v in aids)}
     if target is None:
-        await _post(network, cookies, "batch-del", dict(fields, media_id=str(source)))
+        await _post(network, cookies, "resource/batch-del", dict(fields, media_id=str(source)))
     else:
         await _post(
             network,
             cookies,
-            "move" if move else "copy",
+            "resource/move" if move else "resource/copy",
             dict(fields, mid=str(mid), src_media_id=str(source), tar_media_id=str(target)),
+        )
+
+
+class Writer:
+    """Available only for the lifetime of the local account lease."""
+
+    def __init__(self, network, cookies):
+        self.network = network
+        self.cookies = cookies
+
+    async def __call__(self, mid, aids, source, target, *, move=False):
+        await write(self.network, self.cookies, mid, aids, source, target, move=move)
+
+    async def folders(self, items):
+        if not items or len(items) > 20 or not all(item.folder.attr & 2 for item in items):
+            raise SuiError("INVALID_REQUEST")
+        if all(item.change.action == "delete_folder" for item in items):
+            fields = {
+                "media_ids": ",".join(str(item.change.source) for item in items),
+                "platform": "web",
+            }
+            return await _post(self.network, self.cookies, "folder/del", fields)
+        if len(items) != 1 or items[0].change.action != "rename_folder":
+            raise SuiError("INVALID_REQUEST")
+        change, folder = items[0].change, items[0].folder
+        await _post(
+            self.network,
+            self.cookies,
+            "folder/edit",
+            {
+                "media_id": str(change.source),
+                "title": change.new_title,
+                "intro": folder.intro,
+                "privacy": str(folder.attr & 1),
+                "cover": folder.cover,
+            },
         )

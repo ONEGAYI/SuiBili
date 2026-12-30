@@ -175,11 +175,20 @@ Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili de
 
 调用 `bili_list(source="favorites")` 即可查看每个收藏夹的 `media_id`、`title`、`media_count` 和 `visibility`。`public` 表示公开，`private` 表示私密，`null` 表示无法判断。指定 `target=media_id` 时返回夹内视频，不含收藏夹的可见性。续页时原样传回 `next_cursor`。
 
-- 用 `bili_fav_propose(changes=[...])` 投递 1–20 个不同 BV 的建议。每项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove 只需 source。夹号为 media_id。
+- 用 `bili_fav_propose(changes=[...])` 投递 1–20 项。视频操作每个 BV 一项，包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove 只需 source。夹号为 media_id。
 - `invalid_candidate=true` 的视频可另组一批 cleanup，只需 source。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
 - 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)`，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
 - 看封面、标题和去向，按 Ctrl+A 全选，或拖选、反选。移除与清理也可批量选择。点「确认执行」后，系统窗口只为本批勾选项请求一次写入许可。取消可继续改选，关窗不会批准。开始菜单「04 真实提案核对（禁写）」仍只供查看和拒绝。
 - 移动直接调用 B 站原生移动接口。回读时只有目标夹已有、原夹已无才算移动成功。两边都有会显示「仅完成复制」（copied）。若结果是 partial 或 uncertain，请先核对两边的收藏，不要重复提交。移除不保证能恢复。
+
+### 给收藏夹改名、删除收藏夹
+
+先核对本人普通收藏夹的夹号与公开性。按用户指定范围办理，例如“只改公开夹”时跳过私密和未知夹。以下为两次独立调用示例，替换为实际夹号。每批最多 20 个不同夹，改名、删除和视频操作分别投递，等上一批结束再交下一批。
+
+1. 改名：`bili_fav_propose(changes=[{"action":"rename_folder","source":123,"new_title":"城市漫游","reason":"按主题命名"}])`。核对新旧名与公开性；名称最长 20 个字符，保留原简介、封面和公开性。
+2. 删夹：`bili_fav_propose(changes=[{"action":"delete_folder","source":456,"reason":"不再保留旧清单"}])`。空夹和非空夹都可提议。点击「查看内容」可按标题、UP 主、BV 号搜索和翻页。筛选只影响查看；勾选一个夹会删除整个夹和其中的收藏关系，不删除作品，不影响其他夹中已有的收藏，无法在审批台撤销。
+
+执行前会核对夹号、名称、公开性、数量以及待删夹内的资源编号。内容变化时重新核对，不按旧范围执行。提交后不要同时在别处编辑这些夹。遇到限流且窗口提示尚未写入，稍后点「重新核对」继续原单；不延长 10 分钟有效期。
 
 ## account · 从观看位置接着读
 

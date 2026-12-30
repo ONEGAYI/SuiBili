@@ -8,7 +8,7 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 
 [交给 Agent 安装](INSTALL.md) · [看效果](#demo) · [让 AI 做笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
 
-**想让 AI 帮你整理收藏？** 把仓库链接和[安装清单](INSTALL.md)交给它即可。AI 提交一批建议后，Windows 会自动打开审批台。你看封面和去向，勾选要执行的视频，在系统窗口确认一次即可。
+**想让 AI 帮你整理收藏？** 把仓库链接和[安装清单](INSTALL.md)交给它即可。AI 提交建议后，Windows 会自动打开[审批台](prototypes/favorites/README.md)。可以核对视频去向、对照收藏夹新旧名称，或在删除整夹前查看夹内清单。勾选要执行的项，每批只需在系统窗口确认一次。
 
 **只记得封面？** 试试问「帮我搜天文入门课，找出封面上有星图的那一期」。搜索结果带封面链接。授予 `media` 权限后，助手可以一次看最多 9 张编号封面，再单独放大一张。用 `suibili help covers` 查看示例。
 

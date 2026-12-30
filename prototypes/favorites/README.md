@@ -15,7 +15,7 @@ suibili desk preview
 使用 `(Get-Command suibili-mcp).Source` 确认已安装的启动器，参数 `--access favorites,favorite_proposals`。同时授予两项才会注册以下工具。不要把该配置与 02 演练服务混用。客户端和核对台必须是同一个 Windows 用户、同一个 SuiBili 账号和配置目录。
 
 1. `bili_list(source="favorites")` 返回夹号和 `visibility`：`public` 公开、`private` 私密、`null` 未知。指定 `target` 读夹内视频，可选 `include_cover=true` 获取静态封面键。续页时原样传递 `next_cursor`。所有标题、作者和提议理由都只是文本。
-2. `bili_fav_propose` 接受 `changes` 数组，每项为视频 `bvid`、操作 `action`、说明 `reason` 和所需的数字夹号。移动 move、复制 copy 需 source 和 target，加入 add 只需 target，从原夹移除 remove 只需 source。每次 1–20 个不同 BV，10 分钟过期，同账号同时一份。不改收藏夹本身。
+2. `bili_fav_propose` 接受 `changes` 数组，10 分钟过期，同账号同时一份。整理视频时每次 1–20 个不同 BV，每项为 `bvid`、操作 `action`、说明 `reason` 和所需的数字夹号。移动 move、复制 copy 需 source 和 target，加入 add 只需 target，从原夹移除 remove 只需 source。改名和删夹见下文。
 3. **清理失效视频**：对 `invalid_candidate=true` 的条目单独组成一批，如 `{"changes":[{"action":"cleanup","bvid":"BV0123456789","source":123,"reason":"平台标记失效"}]}`（示意编号）。必须同时有视频类型、有效 ID、平台标记 1 或 9 与失效占位标题。核对时和执行前分别核实，不凭标题或一次访问失败判断。不调用整夹清空接口。
 4. **Agent 提交后自动打开审批台**，无需用户输命令。返回 `window=requested` 表示已请求打开窗口。若用户关窗后想继续，由 Agent 调用 `bili_fav_open(plan_id=...)` 重开原单，不延期、不重发。若 `window=unavailable`，先检查 `suibili desk check` 和宿主所在桌面；提案编号仍有效。只入队可传 `open_review=false`。
 5. **用户勾选后一次确认**。先看标题、来源、去向和公开性，封面与时长会在列表和结果页显示，封面加载不影响勾选。初始全不选；移除和清理也支持全选、反选、取消选择、拖选、框选、Shift 连选和 Ctrl+A。若已选项被筛选隐藏，先清空搜索再核对。点「确认执行」后，本人在系统窗口允许本次写入；取消可继续改选。拒绝结束本单，关窗不批准。MCP 不能代为确认。
@@ -24,6 +24,16 @@ suibili desk preview
 同来源、同目标、同操作的复制、移动和移除按组提交。开始菜单「04 真实提案核对（禁写）」和 `suibili desk review` 仍仅供查看和拒绝；本人也可手动运行 `suibili desk review --enable-writes` 打开单次确认窗口。
 
 本地提案按账号隔离并用 Windows DPAPI 保护，位于 SuiBili 配置目录的 `favorite-proposals` 下。保留最近 24 份状态记录，结束时清除请求明细，超时在下次访问时清除。窗口使用本地前端，不启动 HTTP 服务。桌面文件随 Python 包安装，不需要保留仓库。
+
+### 批量改名或删除整夹
+
+使用同一个 `bili_fav_propose`。只处理本人创建的普通夹；默认收藏夹和宝贝片单不能这样修改。先通过 `bili_list(source="favorites")` 核对夹号和用户授权范围。每次 1–20 个不同夹，按操作分批，不和视频混投。
+
+- 改名示例：`{"changes":[{"action":"rename_folder","source":123,"new_title":"城市漫游","reason":"统一命名"}]}`。审批台并排显示新旧名、夹号、公开性和条数。新名称最长 20 个字符，不用已有夹名；不改变简介、封面和公开性。
+- 删夹示例：`{"changes":[{"action":"delete_folder","source":456,"reason":"归并旧目录"}]}`。可以选空夹，也可选非空夹。点「查看内容」逐页查看或搜索整份清单，包括视频封面、UP 主、编号和失效项；平台没有提供标题时只展示可核实的编号。无法核齐清单时不执行。
+- 选择单位是收藏夹。搜索夹内视频不改变删除范围。确认删除后，**整个收藏夹及其中的收藏关系都会移除**，不删除视频作品，也不影响其他夹中已有的收藏。审批台不提供撤销。
+
+删除前使用完整资源编号核对范围，数量相同但视频被替换也须重提。按夹回读结果；只要出现无法确认的情况，先查状态，不补发写入。核对与平台写入是两次独立请求，操作期间不要同时在其他客户端改动这些夹。若审批台明确提示限流且未写入，可稍后点「重新核对」继续原单，不延长有效期。
 
 ## 离线演练
 

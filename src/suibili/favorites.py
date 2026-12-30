@@ -1,29 +1,34 @@
 """Account-bound favorite proposals. MCP can enqueue and inspect, never execute."""
 
-import asyncio
 import json
 import re
-import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import partial
 from threading import Event
 from time import time
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from . import app, diagnostics
+from . import app, diagnostics, favorite_folders
 from .auth.storage import Store
 from .contracts import SuiError
 from .cover_links import cover_key
+from .favorite_folders import (
+    CheckedFolder,
+    FolderChange,
+    FolderId,
+    Reason,
+    folder_records,
+    parallel,
+    require,
+)
 from .library import folder_visibility, invalid_candidate
 from .network import Api, Network
-from .network.favorites import write
+from .network.favorites import Writer
 
-FolderId = Annotated[int, Field(gt=0, lt=2**63, strict=True)]
 TTL = 600
 
 
@@ -33,7 +38,7 @@ class Change(BaseModel):
     source: FolderId | None = None
     target: FolderId | None = None
     action: Literal["move", "copy", "add", "remove", "cleanup"]
-    reason: str = Field(min_length=1, max_length=80)
+    reason: Reason
 
     @model_validator(mode="after")
     def valid(self) -> Self:
@@ -41,18 +46,24 @@ class Change(BaseModel):
             raise ValueError("来源与操作不符")
         if (self.target is None) != (self.action in {"remove", "cleanup"}):
             raise ValueError("目标与操作不符")
-        if not self.reason.strip() or any(
-            unicodedata.category(c).startswith("C") or c in "\u2028\u2029" for c in self.reason
-        ):
-            raise ValueError("理由必须为单行可见文字")
         return self
 
 
+_BATCH = TypeAdapter(list[Change | FolderChange])
+
+
 def validate_batch(items):
-    if not 1 <= len(items) <= 20 or len({c.bvid for c in items}) != len(items):
+    if not 1 <= len(items) <= 20:
         raise SuiError("INVALID_REQUEST")
-    if len({c.action == "cleanup" for c in items}) > 1:
-        raise SuiError("INVALID_REQUEST")
+    if all(isinstance(c, FolderChange) for c in items):
+        require(len({c.source for c in items}) == len(items))
+        require(len({c.action for c in items}) == 1)
+        if items[0].action == "rename_folder":
+            require(len({c.new_title.casefold() for c in items}) == len(items))
+        return
+    require(all(isinstance(c, Change) for c in items))
+    require(len({c.bvid for c in items}) == len(items))
+    require(len({c.action == "cleanup" for c in items}) == 1)
 
 
 def summary(p):
@@ -130,6 +141,8 @@ class Inbox:
             p["status"] = status
             if error:
                 p["error"] = error
+            else:
+                p.pop("error", None)
             if results is not None:
                 p["results"] = list(results)
             if status not in {"pending", "running"}:
@@ -155,7 +168,7 @@ def handoff(plan):
 
 
 @app.public
-async def propose(changes: list[Change], *, open_review: bool = True) -> dict:
+async def propose(changes: list[Change | FolderChange], *, open_review: bool = True) -> dict:
     validate_batch(changes)
     plan = (await _inbox()).submit(changes)
     return handoff(plan) if open_review else plan
@@ -173,46 +186,10 @@ async def proposal_status(plan_id: str) -> dict:
     return Inbox(app.home(), await app.session().note_space()).status(plan_id)
 
 
-def require(condition):
-    if not condition:
-        raise SuiError("INVALID_REQUEST")
-
-
 def owner(profile):
     mid = profile.get("mid")
     require(profile.get("isLogin") is True and type(mid) is int and mid > 0)
     return mid
-
-
-def folder_records(raw, mid, wanted):
-    records = {}
-    for row in raw.get("list") or []:
-        require(isinstance(row, dict) and type(row.get("id")) is int)
-        folder = row["id"]
-        if folder not in wanted:
-            continue
-        require(type(row.get("mid")) is int and row["mid"] == mid and folder not in records)
-        require(isinstance(row.get("title"), str) and row["title"].strip())
-        require(folder_visibility(row.get("attr")) is not None)
-        records[folder] = row
-    require(records.keys() == wanted)
-    return records
-
-
-async def parallel(keys, read, check):
-    """Short read waves, preserving proposal order even if responses arrive out of order."""
-    keys = list(dict.fromkeys(keys))
-    result = {}
-    for start in range(0, len(keys), 6):
-        check()
-        group = keys[start : start + 6]
-        values = await asyncio.gather(*(read(k) for k in group), return_exceptions=True)
-        check()
-        for key, value in zip(group, values, strict=True):
-            if isinstance(value, BaseException):
-                raise value
-            result[key] = value
-    return result
 
 
 @dataclass
@@ -429,16 +406,23 @@ class Reviewer:
         p = self.inbox.pending()
         if not p or (self.request_id is not None and self.request_id != p["id"]):
             return {"status": "empty"}
+        if self.plan is not None and self.plan["id"] != p["id"]:
+            return {"status": "empty"}
         self.plan = p
         self.checked = ()
         self._pages.clear()
-        changes = [Change.model_validate(row) for row in p["changes"]]
+        changes = _BATCH.validate_python(p["changes"])
         validate_batch(changes)
         self._check()
         async with self.api.pool():
             self.mid = owner(await self.api.get("profile"))
-            self.checked = await self._snapshot(self.api, changes)
-        require(self.inbox.status(p["id"])["status"] == "pending")
+            if isinstance(changes[0], FolderChange):
+                checked = await favorite_folders.snapshot(self.api, self.mid, changes, self._check)
+            else:
+                checked = await self._snapshot(self.api, changes)
+        self._check()
+        require(self.inbox.status(self.plan["id"])["status"] == "pending")
+        self.checked = checked
         return {
             **summary(p),
             "enabled": self.enabled,
@@ -472,21 +456,47 @@ class Reviewer:
                 async with api.pool():
                     require(owner(await api.get("profile")) == self.mid)
                     selection = tuple(self.checked[i] for i in chosen)
-                    require(await self._snapshot(api, [r.change for r in selection]) == selection)
-                    groups = {}
-                    for i in chosen:
-                        c = self.checked[i].change
-                        # Add (no source folder) has only a single-video endpoint.
-                        route = (c.action, c.source, c.target, i if c.action == "add" else None)
-                        groups.setdefault(route, []).append(i)
-                    for group in groups.values():
+                    if isinstance(selection[0], CheckedFolder):
+                        await favorite_folders.verify_selection(
+                            api, self.mid, selection, self._check
+                        )
+                        batches = (
+                            [chosen]
+                            if selection[0].change.action == "delete_folder"
+                            else [[i] for i in chosen]
+                        )
+                    else:
+                        require(
+                            await self._snapshot(api, [r.change for r in selection]) == selection
+                        )
+                        groups = {}
+                        for i in chosen:
+                            c = self.checked[i].change
+                            # Add (no source folder) has only a single-video endpoint.
+                            route = (c.action, c.source, c.target, i if c.action == "add" else None)
+                            groups.setdefault(route, []).append(i)
+                        batches = groups.values()
+                    for group in batches:
                         await self._write(api, post, group, results)
                         if any(results[i] != "applied" for i in group):
-                            final = "uncertain" if "uncertain" in results else "partial"
+                            if isinstance(selection[0], CheckedFolder) and "applied" in results:
+                                final = "partial"
+                            else:
+                                final = "uncertain" if "uncertain" in results else "partial"
                             break
         except Exception as exc:
             # Never retry: a timed-out server may have committed the request.
             error = exc.code if isinstance(exc, SuiError) else "INTERNAL_ERROR"
+            if (
+                error == "RATE_LIMITED"
+                and isinstance(self.checked[0], CheckedFolder)
+                and all(s in {"not_sent", "skipped"} for s in results)
+            ):
+                # No POST began. Keep this plan, but require a new review and native confirmation.
+                self.checked = ()
+                return self.inbox.advance(
+                    self.plan, "running", "pending", ["not_sent"] * len(results), error
+                )
             if "uncertain" in results:
                 final = "uncertain"
             elif "applied" in results or "copied" in results:
@@ -500,7 +510,10 @@ class Reviewer:
     async def _write(self, api, post, group, results):
         items = [self.checked[i] for i in group]
         c = items[0].change
-        aids = [r.aid for r in items]
+        folders = isinstance(items[0], CheckedFolder)
+        if folders and c.action == "rename_folder":
+            self._check()
+            await favorite_folders.verify_rename(api, self.mid, items[0])
         self._check()
         for i in group:
             results[i] = "uncertain"
@@ -508,7 +521,12 @@ class Reviewer:
         self._check()
         lost_ack = None
         try:
-            await post(self.mid, aids, c.source, c.target, move=c.action == "move")
+            if folders:
+                await post.folders(items)
+            else:
+                await post(
+                    self.mid, [r.aid for r in items], c.source, c.target, move=c.action == "move"
+                )
         except SuiError as exc:
             if exc.code not in {"BAD_RESPONSE", "NETWORK_TIMEOUT", "NETWORK_ERROR", "HTTP_ERROR"}:
                 raise
@@ -516,6 +534,15 @@ class Reviewer:
             lost_ack = exc
 
         self._check()
+        if folders:
+            verified = await favorite_folders.readback(api, self.mid, items)
+            for i, ok in zip(group, verified, strict=True):
+                if ok:
+                    results[i] = "applied"
+            if lost_ack and not all(verified):
+                raise lost_ack
+            self.inbox.advance(self.plan, "running", "running", results)
+            return
         try:
             indexes = await folder_indexes(api, self.mid, [r.change for r in items], self._check)
         except SuiError as exc:
@@ -561,7 +588,7 @@ async def local_reviewer(enabled, confirm, *, request_id=None):
     def lease(expected):
         with auth.favorite_lease(expected) as current:
             network = Network()
-            yield Api(network, current), partial(write, network, current)
+            yield Api(network, current), Writer(network, current)
 
     return Reviewer(
         Inbox(app.home(), space),

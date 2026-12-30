@@ -1,0 +1,391 @@
+"""End-to-end review with temporary proposals and a synthetic Bilibili transport."""
+
+import sys
+from contextlib import contextmanager
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+
+from suibili import app, desktop, diagnostics, favorites, mcp_access, server
+from suibili.auth.storage import Store
+from suibili.contracts import SuiError
+from suibili.network import Network
+
+SPACE = "account-" + "d" * 32
+COVER = "https://i1.hdslb.com/bfs/archive/" + "b" * 40 + ".jpg"
+
+
+def rename(fid=22, title="新名称"):
+    return dict(action="rename_folder", source=fid, new_title=title, reason="按用途整理")
+
+
+def delete(fid=22):
+    return dict(action="delete_folder", source=fid, reason="合并归档")
+
+
+class Catalog:
+    def __init__(self):
+        self.rows = {
+            11: self.folder(11, 0, "默认收藏夹", 1),
+            22: self.folder(22, 23, "个人剪辑", 42),
+            33: self.folder(33, 22, "旅行素材", 0),
+            44: self.folder(44, 22, "风光", 3),
+        }
+        self.contents = {fid: self.items(m["media_count"]) for fid, m in self.rows.items()}
+        self.unlisted = set()
+        self.posts = []
+        self.reads = []
+        self.fail = None
+        self.mid = 5
+
+    def folder(self, fid, attr, title, count):
+        return dict(
+            id=fid,
+            mid=5,
+            attr=attr,
+            title=title,
+            media_count=count,
+            cover=COVER,
+            cover_type=2,
+            intro="原介绍 & <不改>",
+            state=0,
+        )
+
+    def items(self, n):
+        return [
+            dict(
+                type=2,
+                id=i,
+                bvid=f"BV{i:010}",
+                duration=i,
+                upper={"name": "讲者"},
+                title=f"场景 {i}" if i != 8 else "已失效视频",
+                attr=0 if i != 8 else 9,
+                cover=COVER,
+            )
+            for i in range(1, n + 1)
+        ]
+
+    async def cookies(self, refresh=False):
+        return {"SESSDATA": "test"}
+
+    async def note_space(self, **kwargs):
+        return SPACE
+
+    @contextmanager
+    def favorite_lease(self, space):
+        assert space == SPACE
+        yield {"SESSDATA": "test", "bili_jct": "mock"}
+
+    def respond(self, req):
+        assert req.url.host == "api.bilibili.com"
+        path = req.url.path
+        if req.method == "POST":
+            assert req.headers["Cookie"] == "SESSDATA=test; bili_jct=mock"
+            form = {
+                k: v[0] for k, v in parse_qs(req.content.decode(), keep_blank_values=True).items()
+            }
+            assert form.pop("csrf") == "mock"
+            self.posts.append((path, form))
+            if path == "/x/v3/fav/folder/edit":
+                f = self.rows[int(form["media_id"])]
+                f.update(title=form["title"], intro=form["intro"], cover=form["cover"])
+                if self.fail == "cover":
+                    f["cover"] = ""
+                data = f
+            else:
+                assert path == "/x/v3/fav/folder/del"
+                for fid in form["media_ids"].split(","):
+                    if self.fail == "partial" and fid == "33":
+                        continue
+                    self.rows.pop(int(fid))
+                data = 0
+            if self.fail == "ack":
+                raise httpx.ReadTimeout("lost response")
+        else:
+            assert req.headers["Cookie"] == "SESSDATA=test"
+            p = req.url.params
+            fid = int(p.get("media_id", 0))
+            self.reads.append((path.split("/")[-1], fid))
+            if path.endswith("/nav"):
+                data = dict(mid=self.mid, isLogin=True)
+            elif path.endswith("/list-all"):
+                assert p["up_mid"] == str(self.mid)
+                data = {"count": len(self.rows), "list": list(self.rows.values())}
+                if self.posts and self.fail == "incomplete":
+                    data["list"].pop()
+            elif path == "/x/v3/fav/folder/info":
+                data = self.rows[fid]
+            elif path.endswith("/ids"):
+                if self.fail == "rate":
+                    return httpx.Response(429)
+                data = [dict(type=m["type"], id=m["id"]) for m in self.contents[fid]]
+            else:
+                assert path == "/x/v3/fav/resource/list" and p["ps"] == "20"
+                if self.fail == "read":
+                    return httpx.Response(429)
+                start = (int(p["pn"]) - 1) * 20
+                data = dict(
+                    medias=[
+                        m
+                        for m in self.contents[fid][start : start + 20]
+                        if m["id"] not in self.unlisted
+                    ],
+                    has_more=start + 20 < len(self.contents[fid]),
+                )
+        return httpx.Response(200, json={"code": 0, "data": data})
+
+    async def reviewer(self, *actions, confirm=lambda _: True, interactive=True):
+        changes = [favorites.FolderChange.model_validate(item) for item in actions]
+        plan = favorites.Inbox(app.home(), SPACE).submit(changes)
+        return await favorites.local_reviewer(
+            False, confirm, request_id=plan["id"] if interactive else None
+        )
+
+
+@pytest.fixture
+def catalog(tmp_path, monkeypatch):
+    if sys.platform != "win32":
+        monkeypatch.setattr(Store, "_seal", staticmethod(lambda path, raw: path.write_bytes(raw)))
+        monkeypatch.setattr(Store, "_unseal", staticmethod(lambda path: path.read_bytes()))
+    store = Catalog()
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    monkeypatch.setattr(app, "session", lambda: store)
+    monkeypatch.setattr(
+        favorites, "Network", lambda: Network(transport=httpx.MockTransport(store.respond))
+    )
+    return store
+
+
+async def test_mcp_schema_and_queue_do_not_execute_or_disclose_folder_contents(
+    catalog, monkeypatch
+):
+    opened = []
+    monkeypatch.setattr(
+        desktop, "request_review", lambda key, home: opened.append(key) or "requested"
+    )
+    with mcp_access.override(frozenset({"favorites", "favorite_proposals"})):
+        srv = server.make_server()
+        tool = next(t for t in await srv.list_tools() if t.name == "bili_fav_propose")
+        assert "delete_folder" in str(tool.inputSchema) and "rename_folder" in str(tool.inputSchema)
+        _, plan = await srv.call_tool(tool.name, {"changes": [delete(), delete(33)]})
+        assert plan["window"] == "requested" and opened == [plan["id"]]
+        assert not catalog.posts and not catalog.reads and "changes" not in plan
+        _, state = await srv.call_tool("bili_fav_status", {"plan_id": plan["id"]})
+        assert state["status"] == "pending" and "rows" not in state
+        reviewer = await favorites.local_reviewer(False, None)
+        assert (await reviewer.open())["rows"][0]["count"] == 42
+        with pytest.raises(SuiError):
+            await reviewer.execute([0])
+        assert not catalog.posts
+        reviewer.reject()
+        _, pending = await srv.call_tool(tool.name, {"changes": [rename()], "open_review": False})
+        assert pending["status"] == "pending" and len(opened) == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        rename(title="  "),
+        rename(title="假\n标题"),
+        rename(title="混\u202e淆"),
+        delete() | {"bvid": "BV1234567890"},
+        delete() | {"new_title": "改名"},
+        rename() | {"source": True},
+        rename() | {"intro": "覆盖"},
+        rename() | {"privacy": 0},
+        rename() | {"cover": "别的"},
+        delete() | {"reason": "覆\n盖"},
+        delete() | {"approved": True},
+    ],
+)
+def test_action_schema_rejects_hidden_and_irrelevant_fields(bad):
+    with pytest.raises(ValueError):
+        favorites.FolderChange.model_validate(bad)
+
+
+async def test_type_boundaries_and_authorization(catalog):
+    action = favorites.FolderChange.model_validate
+    a = action(delete())
+    video = favorites.Change(bvid="BV0123456789", source=11, action="remove", reason="整理")
+    for invalid in (
+        [a, a],
+        [a, video],
+        [video, a],
+        [a, action(rename(33))],
+        [action(rename()), action(rename(33))],
+    ):
+        with pytest.raises(SuiError):
+            favorites.Inbox(app.home(), SPACE).submit(invalid)
+    with diagnostics.mcp_call(), mcp_access.override(frozenset({"favorites"})):
+        assert (await favorites.propose([a]))["error"] == "ACCESS_DENIED"
+    assert not catalog.posts and not catalog.reads
+
+
+async def test_delete_preview_every_page_and_single_selected_batch(catalog):
+    view = await catalog.reviewer(delete(), delete(33), delete(44))
+    state = await view.open()
+    assert state["interactive"] and not state["enabled"]
+    assert [r["count"] for r in state["rows"]] == [42, 0, 3]
+    assert state["rows"][0]["source"] == dict(name="个人剪辑", id="22", visibility="私密")
+    assert state["rows"][0]["invalidCount"] == 1
+    assert "hdslb" not in str(state) and "原介绍" not in str(state)
+    assert len(view.checked[0].members) == 42 and view.checked[0].members[-1].title == "场景 42"
+    assert catalog.reads.count(("list", 22)) == 3 and len(catalog.reads) <= 6
+    assert not catalog.posts
+    result = await view.execute([1, 0])
+    assert result["results"] == ["applied", "applied", "skipped"]
+    assert catalog.posts == [("/x/v3/fav/folder/del", dict(media_ids="22,33", platform="web"))]
+    assert set(catalog.rows) == {11, 44}
+    assert catalog.reads.count(("list", 22)) == 3 and catalog.reads.count(("ids", 22)) == 1
+    with pytest.raises(SuiError):
+        await view.execute([0])
+
+
+async def test_private_rename_preserves_metadata_and_does_not_fetch_any_videos(catalog):
+    answers = iter([False, True])
+    view = await catalog.reviewer(rename(), rename(33, "空夹"), confirm=lambda items: next(answers))
+    state = await view.open()
+    assert state["rows"][0]["newTitle"] == "新名称"
+    assert "原介绍" not in str(state)
+    assert (await view.execute([0]))["status"] == "pending" and not catalog.posts
+    assert (await view.execute([0, 1]))["results"] == ["applied", "applied"]
+    assert catalog.posts == [
+        (
+            "/x/v3/fav/folder/edit",
+            dict(media_id="22", title="新名称", privacy="1", cover=COVER, intro="原介绍 & <不改>"),
+        ),
+        (
+            "/x/v3/fav/folder/edit",
+            dict(media_id="33", title="空夹", privacy="0", cover=COVER, intro="原介绍 & <不改>"),
+        ),
+    ]
+    assert not any(op in {"list", "ids"} for op, _ in catalog.reads)
+
+
+async def test_hidden_members_are_shown_by_numeric_id_and_rechecked(catalog):
+    catalog.unlisted = {3, 41, 42}
+    view = await catalog.reviewer(delete())
+    state = await view.open()
+    assert state["rows"][0]["unlistedCount"] == 3
+    members = view.checked[0].members
+    assert len(members) == 42 and members[2].label == "av3"
+    assert members[40].title == "平台未返回标题" and members[41].label == "av42"
+    assert catalog.reads.count(("ids", 22)) == 1 and catalog.reads.count(("list", 22)) == 3
+    assert (await view.execute([0]))["status"] == "applied"
+    assert catalog.reads.count(("ids", 22)) == 2
+
+
+async def test_completely_unlisted_but_identified_items_are_not_an_empty_folder(catalog):
+    catalog.unlisted = {1, 2, 3}
+    view = await catalog.reviewer(delete(44))
+    state = await view.open()
+    assert state["rows"][0]["unlistedCount"] == 3
+    assert len(view.checked[0].members) == 3
+    catalog.contents[44][0].update(type=12)
+    assert (await view.execute([0]))["status"] == "stale"
+    assert not catalog.posts
+
+
+@pytest.mark.parametrize(
+    "case", ["default", "other_owner", "kid", "incomplete", "duplicate", "collision", "no_intro"]
+)
+async def test_block_default_or_unverifiable_folder(catalog, case):
+    action = delete()
+    if case == "default":
+        action = delete(11)
+    if case == "kid":
+        catalog.rows[22]["is_kid_playlist"] = True
+    if case == "other_owner":
+        catalog.rows[22]["mid"] = 9
+    if case == "incomplete":
+        catalog.contents[22].pop()
+    if case == "duplicate":
+        catalog.contents[22][2] = catalog.contents[22][1]
+    if case == "collision":
+        action = rename(title="风光")
+    if case == "no_intro":
+        action = rename()
+        catalog.rows[22].pop("intro")
+    view = await catalog.reviewer(action)
+    with pytest.raises(SuiError):
+        await view.open()
+    assert not catalog.posts and not view.checked
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "same_count_swap",
+        "changed_title",
+        "private",
+        "description",
+        "default",
+        "new_item",
+        "account",
+    ],
+)
+async def test_drift_before_write_cannot_apply(catalog, case):
+    action = rename() if case in {"description", "private"} else delete()
+    view = await catalog.reviewer(action)
+    await view.open()
+    if case == "same_count_swap":
+        catalog.contents[22][-1].update(id=999, bvid="BV1111111111")
+    elif case == "changed_title":
+        catalog.rows[22]["title"] = "改名"
+    elif case == "private":
+        catalog.rows[22]["attr"] ^= 1
+    elif case == "description":
+        catalog.rows[22]["intro"] = "外部变更"
+    elif case == "default":
+        catalog.rows[22]["attr"] = 1
+    elif case == "account":
+        catalog.mid = 42
+    else:
+        catalog.contents[22].append(catalog.items(43)[-1])
+    assert (await view.execute([0]))["status"] == "stale"
+    assert not catalog.posts
+
+
+@pytest.mark.parametrize("failure", ["partial", "incomplete", "ack", "cover"])
+async def test_lost_ack_and_post_state_verification(catalog, failure):
+    catalog.fail = failure
+    view = (
+        await catalog.reviewer(rename(), rename(33, "下一项"))
+        if failure == "cover"
+        else await catalog.reviewer(delete(), delete(33))
+    )
+    await view.open()
+    receipt = await view.execute([0, 1])
+    if failure == "ack":
+        assert receipt["status"] == "applied"
+    elif failure == "partial":
+        assert receipt["status"] == "partial" and receipt["results"] == ["applied", "uncertain"]
+    elif failure == "cover":
+        assert receipt["results"] == ["uncertain", "not_sent"]
+    else:
+        assert receipt["status"] == "uncertain" and receipt["results"] == ["uncertain", "uncertain"]
+    assert len(catalog.posts) == 1
+
+
+async def test_rate_limit_before_writing_can_manually_reopen_same_plan(catalog):
+    view = await catalog.reviewer(delete())
+    catalog.fail = "read"
+    with pytest.raises(SuiError, match="RATE_LIMITED"):
+        await view.open()
+    assert view.inbox.status(view.request_id)["status"] == "pending" and not catalog.posts
+    catalog.fail = None
+    await view.open()
+    catalog.fail = "rate"
+    result = await view.execute([0])
+    assert (
+        result["error"] == "RATE_LIMITED"
+        and view.inbox.status(view.request_id)["status"] == "pending"
+    )
+    assert not view.checked and not catalog.posts
+    catalog.fail = None
+    await view.open()
+    receipt = await view.execute([0])
+    assert receipt["status"] == "applied" and "error" not in receipt
+    assert len(catalog.posts) == 1

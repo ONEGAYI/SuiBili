@@ -39,6 +39,7 @@ _ROUTES = {
     ),
     "toview": _Read("/x/v2/history/toview/web", private=True),
     "folders": _Read("/x/v3/fav/folder/created/list-all", ("up_mid",), private=True),
+    "folder_info": _Read("/x/v3/fav/folder/info", ("media_id",), private=True),
     "favorite_membership": _Read(
         "/x/v3/fav/folder/created/list-all", ("up_mid", "rid", "type"), private=True
     ),

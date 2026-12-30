@@ -14,7 +14,7 @@ from test_window import Driver
 pytestmark = pytest.mark.skipif(not isolated(), reason="private Win32 desktop required")
 
 
-async def client(home, key=None):
+async def client(home, key=None, *, items=None):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -29,7 +29,7 @@ async def client(home, key=None):
         assert names == {"bili_fav_status", "bili_fav_propose", "bili_fav_open"}
         if key:
             return (await c.call_tool("bili_fav_status", {"plan_id": key})).structuredContent
-        items = [
+        items = items or [
             {
                 "source": 11,
                 "bvid": f"BV012345678{i}",
@@ -289,6 +289,234 @@ def test_mixed_drag_in_readonly():
             d.shot("mixed-narrow")
         except Exception as e:
             errors.append(e)
+        finally:
+            w.destroy()
+
+    webview.start(drive, gui="edgechromium")
+    if errors:
+        raise errors[0]
+
+
+@pytest.mark.parametrize("mode", ["delete", "rename"])
+def test_folder_actions(tmp_path, monkeypatch, mode):
+    """Real stdio handoff and native desk, with a fake account and offline network only."""
+    import webview
+    import win32con
+    import win32gui
+
+    from suibili import favorites
+    from suibili.auth.storage import Credentials, Store
+    from suibili.desktop import live
+    from suibili.desktop.approval import approval_window
+    from suibili.network import Network
+
+    assert isolated()
+    delete = mode == "delete"
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    Store(tmp_path).save(
+        Credentials(
+            ticket="unit-test",
+            csrf="fake-csrf",
+            refresh_token="fake",
+            checked_at=time.time(),
+            note_space="account-" + "a" * 32,
+        )
+    )
+    rows = [
+        ("旧版剪辑素材", "镜头与调色", 43, "片段已整理到短片库，归并旧收藏。"),
+        ("旅行备忘", "城市漫游", 0, "不再使用的旧清单。"),
+        ("设计参考", "构图与灵感", 3, "与新版学习资料合并。"),
+        ("随手收藏", "周末片单", 12, "整理零散的收藏内容。"),
+    ]
+    by_id = {
+        100 + i: dict(
+            id=100 + i, mid=20, title=title, attr=(2 + i % 2), media_count=n, cover="", intro=""
+        )
+        for i, (title, _, n, _) in enumerate(rows)
+    }
+    by_id[99] = dict(id=99, mid=20, title="默认收藏夹", attr=0, media_count=1)
+    proposals = [
+        dict(
+            source=100 + i,
+            reason=why,
+            action=mode + "_folder",
+            **({} if delete else {"new_title": new}),
+        )
+        for i, (_, new, _, why) in enumerate(rows)
+    ]
+    key = asyncio.run(client(tmp_path, items=proposals))
+    posts = []
+    decisions = []
+    limited = {"list"} if delete else set()
+
+    def transport(req):
+        op = req.url.path.split("/")[-1]
+        p = req.url.params
+        if req.method == "POST":
+            form = parse_qs(req.content.decode())
+            posts.append(op)
+            if delete:
+                assert form["media_ids"] == ["100,102"]
+                del by_id[100], by_id[102]
+            else:
+                by_id[int(form["media_id"][0])]["title"] = form["title"][0]
+            data = 0
+        elif op == "nav":
+            data = dict(mid=20, isLogin=True)
+        elif op == "list-all":
+            data = dict(count=len(by_id), list=list(by_id.values()))
+        else:
+            if op in limited and p["media_id"] == "100":
+                limited.remove(op)
+                return httpx.Response(412)
+            info = by_id[int(p["media_id"])]
+            if op == "info":
+                data = info
+            else:
+                videos = [
+                    dict(
+                        type=2,
+                        id=i,
+                        bvid=f"BV{i:010}",
+                        title="已失效视频"
+                        if i == 2
+                        else f"镜头练习 {i:02} · "
+                        + ["春日列车经过花田", "窗边人像的逆光布置", "街景与色彩的对比"][i % 3],
+                        upper={"name": "摄影课堂"},
+                        duration=100 + i,
+                        attr=9 if i == 2 else 0,
+                        cover="https://i1.hdslb.com/bfs/archive/" + f"{i % 3:032}.jpg"
+                        if i != 2
+                        else "",
+                    )
+                    for i in range(1, info["media_count"] + 1)
+                ]
+                if op == "ids":
+                    data = [dict(id=v["id"], type=v["type"]) for v in videos]
+                else:
+                    assert op == "list"
+                    start = (int(p["pn"]) - 1) * 20
+                    data = dict(
+                        medias=[m for m in videos[start : start + 20] if m["id"] != 6],
+                        has_more=len(videos) > start + 20,
+                    )
+        return httpx.Response(200, json=dict(code=0, data=data))
+
+    def picture(req):
+        from io import BytesIO
+
+        from PIL import Image
+
+        im = Image.new(
+            "RGB",
+            (320, 180),
+            ["#315055", "#8c825e", "#8ab1c9"][int(req.url.path.split("/")[-1].split(".")[0])],
+        )
+        buf = BytesIO()
+        im.save(buf, "JPEG")
+        return httpx.Response(200, content=buf.getvalue())
+
+    monkeypatch.setattr(
+        favorites, "Network", lambda: Network(transport=httpx.MockTransport(transport))
+    )
+    monkeypatch.setattr(live, "Network", lambda: Network(transport=httpx.MockTransport(picture)))
+
+    def confirm(hwnd, text, caption, flags):
+        assert hwnd and flags & win32con.MB_DEFBUTTON2
+        assert "旧版剪辑素材" in text and "设计参考" in text and "旅行备忘" not in text
+        if delete:
+            assert "删除" in text and "46" in text and "不删除" in text and "仅能核实编号" in text
+        else:
+            assert "镜头与调色" in text and "构图与灵感" in text
+        decisions.append(text)
+        return win32con.IDNO if len(decisions) == 1 else win32con.IDYES
+
+    monkeypatch.setattr(win32gui, "MessageBox", confirm)
+    w = approval_window(request_id=key)
+    errors = []
+
+    def drive():
+        try:
+            assert w.events.loaded.wait(12)
+            d = Driver(w)
+            if delete:
+                d.wait("!!document.querySelector('#retry-load')")
+                d.click("#retry-load")
+            d.wait("document.querySelectorAll('.folder-action').length===4")
+            d.fits()
+            assert not posts and d.js("document.querySelector('#execute').disabled")
+            d.key("a", ctrl=True)
+            d.selected(4)
+            d.click("#invert")
+            d.selected(0)
+            a, b = d.point("#accept-0"), d.point("#accept-2")
+            d.mouse("Pressed", a)
+            d.mouse("Moved", b)
+            d.mouse("Released", b)
+            d.selected(3)
+            d.click("#accept-1")
+            d.selected(2)
+            d.shot("folders-" + mode)
+            assert d.js("document.querySelector('.folder-summary').innerText.includes('46')")
+            if delete:
+                d.click("#contents-0")
+                d.wait("document.querySelectorAll('dialog[open] .member').length>1")
+                d.wait("!!document.querySelector('dialog[open] .cover img')")
+                assert d.js("document.querySelector('dialog').innerText.includes('已失效视频')")
+                assert d.js("document.querySelector('dialog').innerText.includes('平台未返回标题')")
+                d.shot("folders-contents")
+                d.click("#member-next")
+                d.wait("!document.querySelector('dialog').innerText.includes('已失效视频')")
+                d.click("#member-search")
+                d.cdp("Input.insertText", text="BV0000000043")
+                d.wait("document.querySelectorAll('.member').length===1")
+                assert d.js("document.querySelector('.member').innerText.includes('镜头练习 43')")
+                d.click("#member-close")
+                d.selected(2)
+            else:
+                assert d.js("document.body.innerText.includes('镜头与调色')")
+                d.click("#search")
+                d.cdp("Input.insertText", text="调色")
+                d.wait("document.querySelectorAll('.folder-action').length===1")
+                assert d.js("document.querySelector('#execute').disabled")
+                d.click("#clear-search")
+            w.resize(820, 550)
+            d.wait("innerWidth<=830")
+            d.fits()
+            d.wait(
+                "[...document.querySelectorAll('.folder-action')].every(el=>el.scrollWidth<=el.clientWidth+1)"
+            )
+            d.shot("folders-" + mode + "-narrow")
+            d.click("#execute")
+            d.wait("document.querySelector('#execute')?.disabled===false")
+            assert not posts and len(decisions) == 1
+            if delete:
+                # The opening snapshot also uses the ID list for hidden items.
+                # Simulate a second 412 specifically at the confirmed pre-write check.
+                limited.add("ids")
+            d.click("#execute")
+            if delete:
+                d.wait("!!document.querySelector('#retry-load')")
+                assert not posts
+                d.click("#retry-load")
+                d.wait("document.querySelectorAll('.folder-action').length===4")
+                d.selected(0)
+                d.click("#accept-0")
+                d.click("#accept-2")
+                d.selected(2)
+                d.click("#execute")
+            d.wait("document.querySelector('#outcome')?.dataset.status==='applied'")
+            assert posts == (["del"] if delete else ["edit", "edit"])
+            assert len(decisions) == (3 if delete else 2)
+            d.shot("folders-" + mode + "-receipt")
+            assert asyncio.run(client(tmp_path, key))["results"] == [
+                "applied",
+                "skipped",
+                "applied",
+                "skipped",
+            ]
+        except Exception as ex:
+            errors.append(ex)
         finally:
             w.destroy()
 

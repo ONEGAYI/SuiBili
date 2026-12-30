@@ -265,15 +265,17 @@ def make_server() -> FastMCP:
             return await app.find(query, limit=limit, account=account)
 
     if {"favorites", "favorite_proposals"}.issubset(mcp_access.effective()):
-        from .favorites import Change, open_proposal, proposal_status, propose
+        from .favorites import Change, FolderChange, open_proposal, proposal_status, propose
 
         @server.tool(
             annotations=ToolAnnotations(
                 readOnlyHint=False, destructiveHint=False, openWorldHint=True
             )
         )
-        async def bili_fav_propose(changes: list[Change], open_review: bool = True) -> app.Result:
-            """投递 1–20 项，默认自动为用户打开本机审批台，无需用户输命令。只入队时 open_review=false。source/target 是本人收藏夹 media_id。move/copy 需两者，add 只需目标，remove/cleanup 只需来源。cleanup 仅支持 invalid_candidate=true，必须单独成单。若未看到窗口，用 bili_fav_open 重开原单，不要重复投递或代用户确认。"""
+        async def bili_fav_propose(
+            changes: list[Change | FolderChange], open_review: bool = True
+        ) -> app.Result:
+            """投递 1–20 项，自动打开本机审批台。每项需 reason；source/target 是本人收藏夹 media_id。视频项需 bvid，move/copy 需两夹，add 只需目标，remove/cleanup 只需来源。cleanup 仅支持 invalid_candidate=true，单独成单。收藏夹操作不填 bvid；rename_folder 填 source 和 new_title，delete_folder 只填 source，整夹及夹内收藏关系一并删除。仅限本人普通夹，改名、删夹各自单独成批。仅入队时 open_review=false。若未见窗口用 bili_fav_open 重开原单，不重复投递或代批。"""
             with diagnostics.mcp_call():
                 return await propose(changes, open_review=open_review)
 
