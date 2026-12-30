@@ -5,6 +5,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from suibili.contracts import ReadingApi, SuiError
+from suibili.reading.continuation import Continuation
 
 from .pages import PAGE_SIZE, Page, natural, reply_offset, require, rows, text
 
@@ -136,12 +137,23 @@ async def danmaku(
     window_ms: int = 30000,
     limit: int = 30,
     cursor: str | None = None,
+    cache: dict | None = None,
 ) -> dict:
     require(type(limit) is int and 1 <= limit <= 100)
     require(at_ms is None or (type(at_ms) is int and 0 <= at_ms < 2**63))
     require(type(window_ms) is int and 0 <= window_ms < 2**63)
-    detail = await api.detail(url)
-    cid = detail["cid"]
-    page = Page.parse(cursor, "danmaku", cid, at_ms, window_ms)
-    items = parse_timeline(await api.danmaku(cid), at_ms, window_ms)
-    return {**_video(detail), "total": len(items), **page.slice(items, limit)}
+    with Continuation(cache, api, url, cursor, "danmaku", at_ms, window_ms) as chain:
+        if chain.snapshot is not None:
+            header, items = chain.snapshot
+        else:
+            detail = await api.detail(url)
+            chain.bind(detail)
+            header = _video(detail)
+        cid = header["cid"]
+        legacy = ("danmaku", cid, at_ms, window_ms)
+        page = Page.parse(cursor, *legacy, header["bvid"], header["page"], legacy=legacy)
+        if chain.snapshot is None:
+            items = parse_timeline(await api.danmaku(cid), at_ms, window_ms)
+        if cursor is not None and (page.number != 1 or not 0 < page.skip < len(items)):
+            raise SuiError("INVALID_CURSOR")
+        return chain.page(header, items, {"total": len(items), **page.slice(items, limit)})

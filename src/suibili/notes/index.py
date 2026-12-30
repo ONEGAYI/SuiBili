@@ -7,6 +7,7 @@ import unicodedata
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
+from hashlib import blake2s
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -14,10 +15,11 @@ from suibili.contracts import SuiError
 
 from . import Document, Note
 from .markdown import _jump, render
-from .store import check_file
+from .store import check_file, key_revision
 
 _MAX_QUERY = 128
 _MAX_GAP_MS = 1_000
+_CURSOR = re.compile(r"find:1:([0-9]{1,19}):([0-9]{1,5}):[0-9a-f]{24}")
 _APP_ID = int.from_bytes(b"SUIB", "big")
 _SCHEMA = f"""
     PRAGMA application_id = {_APP_ID};
@@ -31,19 +33,28 @@ _SCHEMA = f"""
         tokenize='ascii'
     );
 """
+# Preserve the original ranking: one hit per timed passage, remaining cue hits
+# within each subtitle run, then titles and notes. Only subtitle runs span cells.
 _SEARCH = """
     WITH matches AS (
         SELECT rowid AS id, key, source, at_ms,
                row_number() OVER (PARTITION BY key, source ORDER BY at_ms, rowid) AS nth
         FROM passages WHERE terms MATCH ?
+    ), ranked AS (
+        SELECT *, CASE WHEN source IN ('title', 'note') THEN 2 ELSE 0 END AS tier FROM matches
+        UNION ALL
+        SELECT *, 1 FROM matches WHERE source='subtitle'
     )
-    SELECT n.*, m.source, p.cells
-    FROM matches m JOIN notes n ON n.key=m.key JOIN passages p ON p.rowid=m.id
-    ORDER BY m.source IN ('title', 'note'), m.nth,
-             CASE m.source WHEN 'subtitle' THEN 1 WHEN 'ocr' THEN 2 WHEN 'point' THEN 3
+    SELECT id, tier FROM ranked
+    ORDER BY tier, nth,
+             CASE source WHEN 'subtitle' THEN 1 WHEN 'ocr' THEN 2 WHEN 'point' THEN 3
                            WHEN 'title' THEN 4 ELSE 5 END,
-             n.key, m.at_ms, m.id
-    LIMIT ?
+             key, at_ms, id
+    LIMIT -1 OFFSET ?
+"""
+_DETAIL = """
+    SELECT n.*, p.source, p.cells
+    FROM passages p JOIN notes n ON n.key=p.key WHERE p.rowid=?
 """
 
 
@@ -132,17 +143,17 @@ def _insert(db: sqlite3.Connection, doc: Document) -> None:
             )
 
 
-def _check(path: Path, *, replacing: bool = False) -> bool:
+def _check(path: Path, *, replacing: bool = False) -> tuple[int, int, int] | None:
     try:
-        present = check_file(path) is not None
+        index = check_file(path)
     except FileNotFoundError:  # New account partition: read-only lookups cannot create it.
-        return False
+        return None
     for suffix in ("-wal", "-shm", "-journal"):
         info = check_file(path.with_name(path.name + suffix))
         if replacing and suffix != "-shm" and info and info.st_size:
             # Never pair a freshly published file with another DB's crash recovery data.
             raise SuiError("NOTE_INDEX_ERROR")
-    if present:
+    if index is not None:
         # Check ownership without opening a foreign DB in SQLite (which can
         # replay a journal). The application ID is big-endian at offset 68.
         with path.open("rb") as stream:
@@ -153,7 +164,10 @@ def _check(path: Path, *, replacing: bool = False) -> bool:
             and int.from_bytes(header[68:72], "big") != _APP_ID
         ):
             raise SuiError("NOTE_INDEX_ERROR")
-    return present
+        # Detect both atomic replacements and in-place commits, even when two
+        # writes share a timestamp (SQLite file change counter at offset 24).
+        return index.st_ino, index.st_mtime_ns, int.from_bytes(header[24:28], "big")
+    return None
 
 
 @contextmanager
@@ -161,6 +175,9 @@ def _database(path: Path, mode: str, *, create: bool = False) -> Iterator[sqlite
     with closing(sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA temp_store=MEMORY")
+        if mode == "ro":
+            # Keep the same snapshot from the header checks through the last match.
+            db.execute("BEGIN")
         if create:
             db.executescript(_SCHEMA)
         elif (
@@ -187,7 +204,7 @@ def _errors() -> Iterator[None]:
 def update(root: Path, doc: Document) -> None:
     path = root / "index.sqlite3"
     with _errors():
-        if not _check(path):
+        if _check(path) is None:
             rebuild(root, [doc])
             return
         with _database(path, "rw") as db:
@@ -217,7 +234,7 @@ def rebuild(root: Path, docs: Iterable[Document]) -> int:
             staging.unlink(missing_ok=True)
 
 
-def _hits(note: Note, source: str, cells: list, needle: str) -> Iterator[dict]:
+def _hits(note: Note, source: str, cells: list, needle: str, skip: int = 0) -> Iterator[dict]:
     parts = [_fold(text) for _, text in cells]
     full = "".join(parts)
     original = "".join(text for _, text in cells)
@@ -233,6 +250,10 @@ def _hits(note: Note, source: str, cells: list, needle: str) -> Iterator[dict]:
             continue
         if not note.start_ms <= at < note.end_ms:
             raise SuiError("NOTE_INDEX_ERROR")
+        if skip:
+            skip -= 1
+            pos = full.find(needle, end)
+            continue
         # Keep the author's original spelling. Spaces and compatibility forms
         # can shift the true character offset inside a long line.
         offset = pos - start
@@ -256,37 +277,82 @@ def _hits(note: Note, source: str, cells: list, needle: str) -> Iterator[dict]:
         pos = full.find(needle, end)
 
 
-def search(root: Path, query: str, *, limit: int = 10) -> list[dict]:
+def _ranked_hits(
+    db: sqlite3.Connection, needle: str, offset: int, skip: int
+) -> Iterator[tuple[int, int, dict]]:
+    # Sort just identifiers, then fetch only the transcripts needed for this page.
+    rows = db.execute(_SEARCH, (f'"{_tokens(needle)}"', offset))
+    for position, (rowid, tier) in enumerate(rows, offset):
+        row = db.execute(_DETAIL, (rowid,)).fetchone()
+        key, bvid, cid, page, title, start, end, source, data = row
+        note = Note(
+            bvid=bvid,
+            cid=cid,
+            page=page,
+            title=title,
+            start_ms=start,
+            end_ms=end,
+            revision=key_revision(key),
+        )
+        if note.key != key:
+            raise SuiError("NOTE_INDEX_ERROR")
+        cells = json.loads(data)
+        if tier == 1:
+            start_hit = skip if position == offset else 1
+            for number, hit in enumerate(_hits(note, source, cells, needle, start_hit), start_hit):
+                yield position, number, hit
+        else:
+            yield position, 0, next(_hits(note, source, cells, needle))
+
+
+def search_page(root: Path, query: str, *, limit: int = 10, cursor: str | None = None) -> dict:
     if (
         type(limit) is not int
-        or not 1 <= limit <= 50
+        or limit < 1
         or not isinstance(query, str)
         or not 1 <= len(query) <= _MAX_QUERY
         or "\0" in query
         or not (needle := _fold(query))
     ):
         raise SuiError("INVALID_REQUEST")
+    offset = skip = 0
+    if cursor is not None:
+        if not isinstance(cursor, str) or not (token := _CURSOR.fullmatch(cursor)):
+            raise SuiError("INVALID_CURSOR")
+        offset, skip = map(int, token.groups())
     with _errors():
         path = root / "index.sqlite3"
-        if not _check(path):
-            raise SuiError("NOTE_INDEX_MISSING")
+        stamp = _check(path)
+        if stamp is None:
+            raise SuiError("INVALID_CURSOR" if cursor is not None else "NOTE_INDEX_MISSING")
+
+        def continuation(position: int, number: int) -> str:
+            # Do not echo the query or local partition name. Page size may change.
+            scope = (str(path), query, stamp, position, number)
+            tag = blake2s(json.dumps(scope).encode(), digest_size=12).hexdigest()
+            return f"find:1:{position}:{number}:{tag}"
+
         with _database(path, "ro") as db:
-            results = []
-            extra = []
-            general = []
-            for key, bvid, cid, page, title, start, end, source, data in db.execute(
-                _SEARCH, (f'"{_tokens(needle)}"', limit)
-            ):
-                note = Note(bvid=bvid, cid=cid, page=page, title=title, start_ms=start, end_ms=end)
-                if note.key != key:
-                    raise SuiError("NOTE_INDEX_ERROR")
-                hits = _hits(note, source, json.loads(data), needle)
-                if source in ("note", "title"):
-                    general.append(next(hits))
-                    continue
-                results.append(next(hits))
-                for hit in hits:
-                    if len(extra) >= limit:
-                        break
-                    extra.append(hit)
-            return (results + extra + general)[:limit]
+            if cursor is not None:
+                # A writer could have published between _check and SQLite's open.
+                current = path.lstat()
+                if (current.st_ino, current.st_mtime_ns) != stamp[:2] or cursor != continuation(
+                    offset, skip
+                ):
+                    raise SuiError("INVALID_CURSOR")
+            items = []
+            for position, number, hit in _ranked_hits(db, needle, offset, skip):
+                if len(items) == limit:
+                    # Point at the first unreturned hit, even in the middle of a run.
+                    return {
+                        "items": items,
+                        "has_more": True,
+                        "next_cursor": continuation(position, number),
+                    }
+                items.append(hit)
+            return {"items": items, "has_more": False, "next_cursor": None}
+
+
+def search(root: Path, query: str, *, limit: int = 10) -> list[dict]:
+    """Return the first page as a list for callers that do not need a cursor."""
+    return search_page(root, query, limit=limit)["items"]

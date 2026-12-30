@@ -222,6 +222,7 @@ class _Trace:
     media_backups: int = 0
     media_redirect_target: str | None = None
     review: _Review | None = None
+    partial_code: str | None = None
 
     def record(self, event: str, code: str, reason: str | None = None) -> None:
         row = {
@@ -320,9 +321,17 @@ def operation(home: Path, name: str, *, review: _Review | None = None) -> Iterat
             trace.record("finish", "INTERNAL_ERROR")
             raise
         else:
-            trace.record("finish", trace.review.code if trace.review else "OK")
+            trace.record(
+                "finish", trace.review.code if trace.review else trace.partial_code or "OK"
+            )
     finally:
         _current.reset(token)
+
+
+def partial_error(code: str) -> None:
+    """A usable prefix plus a resume cursor is not a fully successful read."""
+    if trace := _current.get():
+        trace.partial_code = SuiError(code).code
 
 
 def _plan(plan_id: str) -> str:

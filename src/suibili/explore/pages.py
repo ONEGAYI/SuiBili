@@ -1,4 +1,4 @@
-"""Cursor positions within server pages; no local result cache."""
+"""Query-bound positions within server pages and parsed timelines."""
 
 import base64
 import json
@@ -39,6 +39,10 @@ def natural(value: object) -> int | None:
     return value if type(value) is int and 0 <= value < 2**63 else None
 
 
+def _scope(context: tuple) -> str:
+    return blake2s(json.dumps(context).encode(), digest_size=12).hexdigest()
+
+
 @dataclass(frozen=True)
 class Page:
     scope: str
@@ -48,9 +52,9 @@ class Page:
     offset: str | None = ""
 
     @classmethod
-    def parse(cls, cursor: str | None, *context: object) -> "Page":
+    def parse(cls, cursor: str | None, *context: object, legacy: tuple | None = None) -> "Page":
         # Bind a continuation to the query without including the query in cleartext.
-        scope = blake2s(json.dumps(context).encode(), digest_size=12).hexdigest()
+        scope = _scope(context)
         if cursor is None:
             return cls(scope)
         try:
@@ -62,9 +66,10 @@ class Page:
             if not isinstance(payload, list):
                 raise ValueError
             tag, page, skip, offset = payload
+            if tag != scope and (legacy is None or tag != _scope(legacy)):
+                raise ValueError
             if (
-                tag != scope
-                or type(page) is not int
+                type(page) is not int
                 or not 1 <= page <= 10000
                 or type(skip) is not int
                 or not 0 <= skip <= 1_000_000

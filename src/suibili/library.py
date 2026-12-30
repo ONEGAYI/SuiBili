@@ -107,16 +107,14 @@ async def _history(
         if not isinstance(new, dict):
             raise SuiError("BAD_RESPONSE")
         token = _history_cursor(new, error="BAD_RESPONSE")
-        if cursor is not None and cursor == token:
-            raise SuiError("BAD_RESPONSE")
     return [_history_item(row) for row in rows], token
 
 
-def _position(cursor: str | None, prefix: str, initial: int) -> int:
+def _position(cursor: str | None, prefix: str) -> int:
     if cursor is None:
-        return initial
+        return 0
     match = re.fullmatch(re.escape(prefix) + r":([1-9][0-9]{0,8})", cursor)
-    if not match or int(match[1]) <= initial:
+    if not match:
         raise SuiError("INVALID_CURSOR")
     return int(match[1])
 
@@ -163,29 +161,60 @@ def invalid_candidate(row: dict) -> bool:
     )
 
 
+def _collection_position(cursor: str | None, prefix: str, limit: int) -> tuple[int, int, int]:
+    if cursor is None:
+        # Small pages can tile the 20-slot pages used by the review desk.
+        return (limit if 20 % limit == 0 else 20), 1, 0
+    # Original tokens name the next upstream page. A suffix counts only visible
+    # rows already delivered *within* a page, so that page must retain its size.
+    match = re.fullmatch(
+        prefix + r":([1-9]|1[0-9]|20):([1-9][0-9]{0,8})(?::([1-9][0-9]?))?", cursor
+    )
+    if not match:
+        raise SuiError("INVALID_CURSOR")
+    size, page, skip = int(match[1]), int(match[2]), int(match[3] or 0)
+    if skip >= size or (page == 1 and not skip):
+        raise SuiError("INVALID_CURSOR")
+    if skip:
+        return size, page, skip
+
+    # At a page boundary we know the exact raw slot. Grow back to full pages
+    # without overlapping any previous slot or crossing a review-page boundary.
+    start = (page - 1) * size
+    room = 20 - start % 20
+    size = next(n for n in range(room, 0, -1) if start % n == 0)
+    return size, start // size + 1, 0
+
+
 async def _collection(
     api: ReadingApi, target: int, limit: int, cursor: str | None, remember=None
 ) -> tuple[list[dict], str | None]:
-    # Unlike history, the folder endpoint uses page numbers. Bind size to prevent gaps.
-    size = min(20, limit)
-    prefix = f"favorites:{target}:{size}"
-    page = _position(cursor, prefix, 1)
+    prefix = f"favorites:{target}"
+    size, page, skip = _collection_position(cursor, prefix, limit)
     data = await api.get("favorites", media_id=target, ps=size, pn=page, platform="web")
     rows = _rows(data, "medias")
     has_more = data.get("has_more", len(rows) == size)
     if len(rows) > size or not isinstance(has_more, bool):
         raise SuiError("BAD_RESPONSE")
-    items = [dict(_video(row), invalid_candidate=invalid_candidate(row)) for row in rows]
-    if remember:
-        remember(rows, (page - 1) * size)
-    return items, f"{prefix}:{page + 1}" if rows and has_more else None
+    if skip and skip >= len(rows):
+        raise SuiError("INVALID_CURSOR")
+    shown = rows[skip : skip + limit]
+    items = [dict(_video(row), invalid_candidate=invalid_candidate(row)) for row in shown]
+    if remember and shown:
+        remember(shown, (page - 1) * size + skip)
+    token = None
+    if skip + len(shown) < len(rows):
+        token = f"{prefix}:{size}:{page}:{skip + len(shown)}"
+    elif has_more:
+        token = f"{prefix}:{size}:{page + 1}"
+    return items, token
 
 
 async def _local_page(
     api: ReadingApi, source: str, limit: int, cursor: str | None, directory: Directory | None = None
 ) -> tuple[list[dict], str | None]:
     # Watch Later and the folder index return an entire list. Never persist a snapshot.
-    start = _position(cursor, source, 0)
+    start = _position(cursor, source)
     if source == "favorites" and directory and directory.rows:
         rows = directory.rows
         project = _folder
@@ -221,8 +250,8 @@ async def list_videos(
     remember=None,
     directory: Directory | None = None,
 ) -> dict:
-    """Return one page only. Use the returned cursor unchanged with the same source."""
-    if source not in ("history", "toview", "favorites") or not _positive(limit, 30):
+    """Read at most limit items. A server page may only cover part of the request."""
+    if source not in ("history", "toview", "favorites") or not _positive(limit):
         raise SuiError("INVALID_REQUEST")
     if target is not None and (source != "favorites" or not _positive(target)):
         raise SuiError("INVALID_REQUEST")
@@ -233,13 +262,34 @@ async def list_videos(
     if not api.authenticated:
         raise SuiError("LOGIN_REQUIRED")
 
-    if source == "history":
-        items, token = await _history(api, limit, cursor)
-    elif target is not None:
-        items, token = await _collection(api, target, limit, cursor, remember)
-    else:
-        items, token = await _local_page(api, source, limit, cursor, directory)
+    items, token = [], cursor
+    result = {"source": source, "items": items}
+    seen = {cursor}
+    empty_pages = 0
+    try:
+        while len(items) < limit:
+            remaining = limit - len(items)
+            if source == "history":
+                batch, token = await _history(api, min(30, remaining), token)
+            elif target is not None:
+                batch, token = await _collection(api, target, remaining, token, remember)
+            else:
+                batch, token = await _local_page(api, source, remaining, token, directory)
+            items.extend(batch)
+            if token is None:
+                break
+            # A whole page can be hidden, but a broken has_more must not spin forever.
+            empty_pages = 0 if batch else empty_pages + 1
+            if token in seen or empty_pages >= 8:
+                raise SuiError("BAD_RESPONSE")
+            seen.add(token)
+    except SuiError as exc:
+        if not items or exc.code != "RATE_LIMITED":
+            raise
+        # A failed fetch leaves token pointing at the first unread batch.
+        result["partial_error"] = exc.code
     if include_cover:
         for item in items:
             item["cover_key"] = cover_key(item["cover_url"])
-    return {"source": source, "items": items, "next_cursor": token}
+    result["next_cursor"] = token
+    return result

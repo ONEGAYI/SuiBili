@@ -33,7 +33,9 @@ class Frame(_Data):
 
 
 class Note(_Data):
+    # The file format and the user's successive exports are independent.
     version: Literal[1] = 1
+    revision: int = Field(default=1, ge=1, le=999_999_999)
     bvid: str = Field(pattern=r"^BV[0-9A-Za-z]{10}$")
     cid: int = Field(gt=0, lt=2**63)
     page: int = Field(gt=0, le=1000000)
@@ -51,7 +53,8 @@ class Note(_Data):
 
     @property
     def key(self) -> str:
-        return f"{self.bvid}-p{self.page}-{self.cid}-{self.start_ms}-{self.end_ms}"
+        base = f"{self.bvid}-p{self.page}-{self.cid}-{self.start_ms}-{self.end_ms}"
+        return base if self.revision == 1 else f"{base}-v{self.revision}"
 
     def jump(self, at_ms: int) -> str:
         return f"https://www.bilibili.com/video/{self.bvid}/?p={self.page}&t={at_ms // 1000}"

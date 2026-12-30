@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { change, paint, intersect, range } from './src/selection.ts'
+import { change, paint, paintTarget, intersect, range } from './src/selection.ts'
 
 const shown = ['a','c','d','f','g']
 const before = new Set(['b','d','g'])
@@ -30,4 +30,13 @@ test('marquee intersects rows in scroll coordinates, including a reverse sweep',
   const rows = shown.map((id,i) => ({id, top: 80*i, bottom: 80*(i+1)}))
   assert.deepEqual(intersect(rows, 320,130), ['c','d','f'])
   assert.deepEqual(intersect(rows, 130,320), ['c','d','f'])
+})
+
+test('a disabled gap does not extend a gesture into the next selectable row', () => {
+  const rows = [{id:'a',top:0,bottom:100}, {id:'c',top:200,bottom:300}]
+  assert.equal(paintTarget(rows,50,150), 'a')
+  assert.equal(paintTarget(rows,250,150), 'c')
+  assert.equal(paintTarget(rows,50,200), 'c')
+  assert.equal(paintTarget(rows,250,99), 'a')
+  assert.equal(paintTarget(rows,50,400), 'c')
 })

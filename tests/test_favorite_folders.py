@@ -388,6 +388,58 @@ async def test_hidden_members_are_shown_by_numeric_id_and_rechecked(catalog):
     assert catalog.reads.count(("ids", 22)) == 2
 
 
+@pytest.mark.parametrize("rid", [21, 41])
+async def test_sparse_cleanup_keeps_valid_choice_across_fully_hidden_pages(catalog, rid):
+    catalog.contents[22][rid - 1].update(attr=9, title="已失效视频")
+    catalog.unlisted = set(range(1, 20))
+    item = dict(action="cleanup", source=22, bvid=f"BV{rid:010}", reason="失效候选")
+    reviewer = await catalog.reviewer(item, confirm=None, interactive=False)
+    assert not (await reviewer.open())["rows"][0].get("stale")
+    reviewer.save_selection([0])
+    catalog.unlisted = set(range(1, rid))
+    catalog.reads.clear()
+    fresh = await favorites.local_reviewer(False, None)
+    reopened = await fresh.open()
+    assert reopened["selected"] == [0] and not reopened["rows"][0].get("stale")
+    assert fresh.checked[0].aid == rid
+    assert catalog.reads.count(("list", 22)) == (rid + 19) // 20
+    assert not catalog.posts
+
+
+@pytest.mark.parametrize("when", ["review", "preflight"])
+async def test_unbounded_empty_cleanup_pages_stop_without_forgetting_selection(catalog, when):
+    respond = catalog.respond
+    pages = []
+    broken = False
+
+    def transport(req):
+        if broken and req.url.path.endswith("/resource/list"):
+            pages.append(int(req.url.params["pn"]))
+            assert len(pages) <= 8, "unbounded empty-page loop"
+            return httpx.Response(200, json={"code": 0, "data": {"medias": [], "has_more": True}})
+        return respond(req)
+
+    catalog.respond = transport
+    catalog.contents[22][20].update(attr=9, title="已失效视频")
+    item = dict(action="cleanup", source=22, bvid="BV0000000021", reason="失效候选")
+    view = await catalog.reviewer(item)
+    await view.open()
+    view.save_selection([0])
+    broken = True
+    if when == "review":
+        with pytest.raises(SuiError, match="BAD_RESPONSE"):
+            await view.open()
+    else:
+        result = await view.execute([0])
+        assert result["status"] == "pending" and result["error"] == "BAD_RESPONSE"
+    assert 1 < len(pages) <= 8 and len(pages) == len(set(pages))
+    assert not view.checked and not catalog.posts
+    assert view.inbox.status(view.request_id)["status"] == "pending"
+    broken = False
+    assert (await view.open())["selected"] == [0]
+    assert not catalog.posts
+
+
 async def test_completely_unlisted_but_identified_items_are_not_an_empty_folder(catalog):
     catalog.unlisted = {1, 2, 3}
     view = await catalog.reviewer(delete(44))
@@ -420,9 +472,117 @@ async def test_block_default_or_unverifiable_folder(catalog, case):
         action = rename()
         catalog.rows[22].pop("intro")
     view = await catalog.reviewer(action)
-    with pytest.raises(SuiError):
+    if case in {"other_owner", "no_intro", "duplicate"}:
+        with pytest.raises(SuiError):
+            await view.open()
+        assert not view.checked
+    else:
+        assert (await view.open())["rows"][0]["stale"]
+        with pytest.raises(SuiError):
+            await view.execute([0])
+    assert not catalog.posts
+
+
+async def test_missing_taken_and_already_renamed_only_disable_their_own_rows(catalog):
+    view = await catalog.reviewer(
+        delete(101), rename(33, "旅行素材"), rename(44, "默认收藏夹"), delete(22)
+    )
+    rows = (await view.open())["rows"]
+    assert [bool(row.get("stale")) for row in rows] == [True, True, True, False]
+    assert "101" in str(rows[0]) and len(view.checked[3].members) == 42
+    assert ("list", 101) not in catalog.reads
+    assert (await view.execute([3]))["results"] == ["stale"] * 3 + ["applied"]
+    assert len(catalog.posts) == 1 and catalog.posts[0][1]["media_ids"] == "22"
+
+
+@pytest.mark.parametrize("timing", ["before_open", "before_consent", "before_reopen"])
+async def test_stale_move_never_silently_expands_related_deletion(catalog, timing):
+    move = dict(action="move", source=44, target=33, reason="先留存", bvid="BV0000000001")
+    view = await catalog.reviewer(delete(44), move, rename(22))
+    if timing != "before_open":
         await view.open()
-    assert not catalog.posts and not view.checked
+        view.save_selection([0, 1, 2])
+    catalog.contents[33].append(catalog.items(1)[0])
+    catalog.rows[33]["media_count"] = 1
+    if timing != "before_consent":
+        state = await view.open()
+        assert state["rows"][1]["stale"] and state["rows"][0]["stale"]
+        if timing == "before_reopen":
+            assert state["selected"] == [2]
+        with pytest.raises(SuiError):
+            await view.execute([0, 2])
+        chosen = [2]
+    else:
+        chosen = [0, 1, 2]
+    receipt = await view.execute(chosen)
+    assert receipt["results"] == ["stale", "stale", "applied"]
+    assert len(catalog.posts) == 1 and catalog.rows[22]["title"] == "新名称"
+    assert 44 in catalog.rows and len(catalog.contents[44]) == 3
+
+
+async def test_preflight_same_count_replacement_spares_one_folder_only(catalog):
+    view = await catalog.reviewer(delete(44), delete(22))
+    await view.open()
+    catalog.contents[44][0].update(id=888, bvid="BV0000000888")
+    result = await view.execute([0, 1])
+    assert result["results"] == ["stale", "applied"] and result["status"] == "partial"
+    assert 44 in catalog.rows and 22 not in catalog.rows
+
+
+async def test_now_empty_folder_does_not_abort_unrelated_delete(catalog, monkeypatch):
+    respond = catalog.respond
+
+    def emptied(req):
+        if req.url.path.endswith("/ids") and req.url.params["media_id"] == "44":
+            return httpx.Response(200, json={"code": 0, "data": None})
+        return respond(req)
+
+    monkeypatch.setattr(
+        favorites, "Network", lambda: Network(transport=httpx.MockTransport(emptied))
+    )
+    view = await catalog.reviewer(delete(44), delete(22))
+    await view.open()
+    result = await view.execute([0, 1])
+    assert result["results"] == ["stale", "applied"] and result["status"] == "partial"
+    assert 44 in catalog.rows and 22 not in catalog.rows
+
+
+async def test_changed_target_cannot_restore_delete_without_the_move_it_depended_on(catalog):
+    move = dict(action="move", source=44, target=33, reason="保留", bvid="BV0000000001")
+    view = await catalog.reviewer(delete(44), move, rename(22))
+    await view.open()
+    view.save_selection([0, 1, 2])
+    catalog.rows[33]["title"] = "用途已变"
+    state = await view.open()
+    # The move is still a valid proposal, but no longer the one the user picked.
+    assert not state["rows"][1].get("stale")
+    assert state["selected"] == [2] and not catalog.posts
+
+
+async def test_stale_copy_does_not_turn_remove_into_loss_of_the_last_copy(catalog):
+    video = dict(source=44, reason="留下备份", bvid="BV0000000001")
+    view = await catalog.reviewer(
+        dict(video, action="copy", target=33), dict(video, action="remove"), rename(22)
+    )
+    await view.open()
+    del catalog.rows[33]
+    receipt = await view.execute([0, 1, 2])
+    assert receipt["results"] == ["stale", "stale", "applied"]
+    assert catalog.contents[44][0]["id"] == 1 and len(catalog.posts) == 1
+
+
+async def test_reopen_restores_unchanged_selections_not_same_size_folder_replacements(catalog):
+    view = await catalog.reviewer(delete(44), rename(22), delete(33))
+    await view.open()
+    view.save_selection([0, 1, 2])
+    view.cancel()
+    catalog.contents[44][0].update(id=777, bvid="BV0000000777")
+    catalog.rows[22]["intro"] += "变动"
+    reopened = await favorites.local_reviewer(False, None, request_id=view.request_id)
+    state = await reopened.open()
+    assert state["selected"] == [2] and not catalog.posts
+    with pytest.raises(SuiError):
+        await reopened.execute([2])
 
 
 @pytest.mark.parametrize(
@@ -496,7 +656,8 @@ async def test_rate_limit_before_writing_can_manually_reopen_same_plan(catalog):
     )
     assert not view.checked and not catalog.posts
     catalog.fail = None
-    assert "error" not in await view.open()
+    refreshed = await view.open()
+    assert "error" not in refreshed and refreshed["selected"] == [0]
     assert "error" not in view.inbox.status(view.request_id)
     assert diagnostics.recent(app.home())[-1]["code"] == "OK"
     receipt = await view.execute([0])

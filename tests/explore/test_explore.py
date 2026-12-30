@@ -243,6 +243,67 @@ async def test_danmaku_sorted_in_window_by_part(api):
         await danmaku(api, BV, **options, cursor=first["next_cursor"])
 
 
+async def test_danmaku_continuation_reuses_sorted_filtered_rows_and_refreshes_on_first_page(api):
+    api.danmaku.return_value = (
+        '<i><d p="3">三</d><d p="1">一</d><d p="2">二</d><d p="4">四</d></i>'
+    ).encode()
+    options = dict(cache={}, at_ms=2000, window_ms=1000)
+    url = f"{BV}?p=2"
+    first = await danmaku(api, url, limit=1, **options)
+    assert first["total"] == 3 and first["items"] == [{"at_ms": 1000, "text": "一"}]
+    api.danmaku.return_value = '<i><d p="1">新</d></i>'.encode()
+    second = await danmaku(api, url, limit=2, cursor=first["next_cursor"], **options)
+    assert [item["text"] for item in second["items"]] == ["二", "三"]
+    assert second["total"] == 3 and second["next_cursor"] is None
+    api.detail.assert_awaited_once_with(url)
+    api.danmaku.assert_awaited_once_with(77)
+    fresh = await danmaku(api, url, **options)
+    assert fresh["items"] == [{"at_ms": 1000, "text": "新"}]
+    assert api.detail.await_count == api.danmaku.await_count == 2
+
+
+async def test_danmaku_cursor_checks_video_part_and_window_even_with_the_same_cid(api):
+    api.danmaku.return_value = b'<i><d p="1">a</d><d p="2">b</d></i>'
+    options = dict(cache={}, limit=1)
+    first = await danmaku(api, f"{BV}?p=2", **options)
+    cursor = first["next_cursor"]
+    for url, changed, window in (
+        (f"{BV}?p=2", {}, {"at_ms": 1500}),
+        (f"{BV}?p=3", {"page": 3}, {}),
+        (f"{SECOND}?p=2", {"bvid": SECOND}, {}),
+    ):
+        api.detail.return_value = DETAIL | changed
+        with pytest.raises(SuiError, match="INVALID_CURSOR"):
+            await danmaku(api, url, cursor=cursor, **options, **window)
+    api.danmaku.assert_awaited_once_with(77)
+
+
+async def test_legacy_cid_only_cursor_advances_to_a_video_bound_cursor(api):
+    # Previous release: CID 77, no center, window 30000, one item already read.
+    old = "WyJiZGJkZGU2ZWM1ZDcwZWJhMzU0ZTRmNjUiLDEsMSwiIl0="
+    api.danmaku.return_value = b'<i><d p="1">a</d><d p="2">b</d><d p="3">c</d></i>'
+    page = await danmaku(api, f"{BV}?p=2", cursor=old, limit=1, cache={})
+    assert page["items"] == [{"at_ms": 2000, "text": "b"}]
+    api.detail.return_value = dict(DETAIL, page=3)
+    with pytest.raises(SuiError, match="INVALID_CURSOR"):
+        await danmaku(api, f"{BV}?p=3", cursor=page["next_cursor"])
+
+
+async def test_failed_danmaku_refresh_drops_old_rows_and_stale_offset_is_not_an_empty_page(api):
+    api.danmaku.side_effect = [
+        b'<i><d p="1">a</d><d p="2">b</d></i>',
+        SuiError("RATE_LIMITED"),
+        b'<i><d p="1">new</d></i>',
+    ]
+    options = dict(cache={}, limit=1)
+    first = await danmaku(api, BV, **options)
+    with pytest.raises(SuiError, match="RATE_LIMITED"):
+        await danmaku(api, BV, **options)
+    with pytest.raises(SuiError, match="INVALID_CURSOR"):
+        await danmaku(api, BV, cursor=first["next_cursor"], **options)
+    assert api.danmaku.await_count == 3
+
+
 @pytest.mark.parametrize(
     "xml",
     [

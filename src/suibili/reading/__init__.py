@@ -2,6 +2,7 @@
 
 from suibili.contracts import ReadingApi, SuiError
 
+from .continuation import Continuation
 from .timeline import LANGUAGE, Selection, intervals, summary
 
 __all__ = ["extract", "window_cues"]
@@ -104,10 +105,7 @@ async def _read_player(
     if not rows:
         return "unavailable"
     language = selected["lan"]
-    if selection is None:
-        result["items"] = rows
-    else:
-        result.update(selection.page(rows, video, language))
+    result["items"] = selection.filter(rows) if selection else rows
     result["language"] = language
     result["source"] = "platform_ai" if language.lower().startswith("ai-") else "manual"
     return "available"
@@ -138,10 +136,25 @@ async def extract(
     window_ms: int = 30000,
     cursor: str | None = None,
     limit: int = 30,
+    cache: dict | None = None,
 ) -> dict:
     """Sample overview, or page chronologically through a filtered subtitle timeline."""
     selection = Selection(mode, lang, query, at_ms, window_ms, cursor, limit)
-    video = await api.detail(url)
+    with Continuation(cache, api, url, cursor, "subtitles", lang, query, at_ms, window_ms) as chain:
+        if chain.snapshot is not None:
+            header, rows = chain.snapshot
+        else:
+            video = await api.detail(url)
+            chain.bind(video)
+            header = await _load(api, video, selection)
+            if header["subtitle_status"] != "available":
+                return header
+            rows = header.pop("items")
+        page = selection.page(rows, header, header["language"])
+        return chain.page(header, rows, page)
+
+
+async def _load(api: ReadingApi, video: dict, selection: Selection) -> dict:
     result = {
         "timeline_version": 1,
         "bvid": video["bvid"],

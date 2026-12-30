@@ -7,7 +7,7 @@ from collections import Counter
 from threading import Lock
 
 from suibili.contracts import SuiError
-from suibili.favorite_folders import CheckedFolder
+from suibili.favorite_folders import CheckedFolder, Stale
 from suibili.favorites import local_reviewer
 
 from .live import Feed, duration
@@ -107,6 +107,8 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
     guard = Lock()
     closed = False
     loaded = None
+    edit = 0
+    deciding = False
 
     def blocked(code):
         plan = checker.plan if checker and checker.plan else {}
@@ -114,7 +116,7 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
             "status": "blocked",
             "code": code,
             "canReject": bool(plan),
-            "canReload": code == "RATE_LIMITED",
+            "canReload": code in {"RATE_LIMITED", "SESSION_BUSY"},
             "id": plan.get("id"),
         }
 
@@ -139,12 +141,17 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                     images.keys.clear()
                     images.plan_id = result.get("id")
                     for row, item in zip(result["rows"], checker.checked, strict=True):
+                        if isinstance(item, Stale):
+                            item = item.original
+                            if item is None:
+                                continue
                         if isinstance(item, CheckedFolder):
                             for m in item.members:
                                 images.keys[m.image_id] = m.cover_key
                         else:
                             images.keys[row["bvid"]] = item.cover_key
                             row["time"] = duration(item.duration)
+                    result["edit"] = edit
                     loaded = result
                 return result
             except SuiError as exc:
@@ -166,6 +173,8 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
             ):
                 raise ValueError("INVALID_REQUEST")
             item = checker.checked[index]
+            if isinstance(item, Stale):
+                item = item.original
             if not isinstance(item, CheckedFolder) or item.change.action != "delete_folder":
                 raise ValueError("INVALID_REQUEST")
             hits = item.members
@@ -189,11 +198,32 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                 ],
             )
 
+    def save_selection(indices, serial):
+        """Local draft only. WebView callbacks can arrive out of order."""
+        nonlocal edit
+        with guard:
+            if (
+                closed
+                or not loaded
+                or loaded["status"] != "pending"
+                or type(serial) is not int
+                or serial <= edit
+            ):
+                return False
+            edit = serial
+            try:
+                loaded["selected"] = checker.save_selection(indices)
+                loaded["edit"] = serial
+                return True
+            except SuiError:
+                return False
+
     def decide(indices=None):
-        nonlocal loaded
+        nonlocal loaded, deciding
         with guard:
             if closed or checker is None:
                 return {"status": "blocked", "code": "SESSION_BUSY"}
+            deciding = True
             try:
                 if indices is None:
                     loaded = checker.reject()
@@ -204,13 +234,20 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                         return blocked(receipt["error"])
                     if receipt["status"] != "pending":
                         loaded = receipt
+                    else:
+                        loaded["selected"] = sorted(indices)
                 else:
                     raise SuiError("ACCESS_DENIED")
+            except SuiError as exc:
+                loaded = None
+                return blocked(exc.code)
             except Exception:
                 loaded = {
                     "status": "blocked",
                     "code": "请重新打开核对台或回查提案状态，勿自动重试。",
                 }
+            finally:
+                deciding = False
             return loaded
 
     def execute(indices):
@@ -225,15 +262,16 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
         nonlocal closed
         closed = True
         images.stopped.set()
+        if loaded and not deciding:
+            # Let the current local save finish. Never await a native dialog.
+            with guard:
+                pass
         if checker is not None:
             checker.cancel()
-        if not guard.acquire(blocking=False):
-            # Loading can end immediately. During a write wait for the journal
-            # to settle; cancelling must not launch the next step.
-            return not loaded
-        guard.release()
+        # During a write wait for the journal; cancellation stops the next group.
+        return not deciding
 
-    win.expose(proposal, decline, images.covers, folder_contents)
+    win.expose(proposal, decline, save_selection, images.covers, folder_contents)
     if enabled or request_id:
         win.expose(execute)
     win.events.closing += closing

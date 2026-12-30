@@ -1,26 +1,18 @@
 """Account-bound favorite proposals. MCP can enqueue and inspect, never execute."""
 
-import json
-import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from threading import Event
 from time import time
-from typing import Literal, Self
-from uuid import uuid4
-
-from filelock import FileLock, Timeout
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from . import app, diagnostics, favorite_folders
-from .auth.storage import Store
 from .contracts import SuiError
 from .cover_links import cover_key
+from .favorite_drafts import _CHANGES, Change, Inbox, summary, validate_plan
 from .favorite_folders import (
     CheckedFolder,
     FolderChange,
-    FolderId,
-    Reason,
+    Stale,
     folder_records,
     parallel,
     require,
@@ -29,146 +21,6 @@ from .favorite_hints import FRESH_SECONDS, RecentFavorites, projection
 from .library import folder_visibility, invalid_candidate
 from .network import Api, Network
 from .network.favorites import Writer
-
-TTL = 600
-
-
-class Change(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
-    bvid: str = Field(pattern=r"^BV[A-Za-z0-9]{10}$")
-    source: FolderId | None = None
-    target: FolderId | None = None
-    action: Literal["move", "copy", "add", "remove", "cleanup"]
-    reason: Reason
-
-    @model_validator(mode="after")
-    def valid(self) -> Self:
-        if (self.source is None) != (self.action == "add") or self.source == self.target:
-            raise ValueError("来源与操作不符")
-        if (self.target is None) != (self.action in {"remove", "cleanup"}):
-            raise ValueError("目标与操作不符")
-        return self
-
-
-_CHANGES = TypeAdapter(list[Change | FolderChange])
-
-
-def validate_plan(items):
-    require(bool(items))
-    folders = [c for c in items if isinstance(c, FolderChange)]
-    require(len({c.source for c in folders}) == len(folders))
-    names = [c.new_title.casefold() for c in folders if c.new_title]
-    require(len(set(names)) == len(names))
-    deleted = {c.source for c in folders if c.action == "delete_folder"}
-    # A row identifies a membership, not just a BV. The same video may be
-    # removed from two different folders or copied to multiple destinations.
-    incoming, outgoing = set(), set()
-    for c in items:
-        if isinstance(c, FolderChange):
-            continue
-        require(isinstance(c, Change))
-        if c.target is not None:
-            key = (c.target, c.bvid)
-            require(key not in incoming and c.target not in deleted)
-            incoming.add(key)
-        if c.action in {"move", "remove", "cleanup"}:
-            key = (c.source, c.bvid)
-            require(key not in outgoing)
-            outgoing.add(key)
-    require(not (incoming & outgoing))
-
-
-def summary(p):
-    return {k: p[k] for k in ("id", "status", "deadline", "results", "error") if k in p}
-
-
-def _clear(p):
-    p.pop("changes", None)
-    p.pop("hints", None)
-
-
-class Inbox:
-    """One encrypted proposal per account. Tabs are views of the same proposal."""
-
-    def __init__(self, home, space):
-        if not re.fullmatch(r"account-[0-9a-f]{32}", space):
-            raise SuiError("LOGIN_REQUIRED")
-        self.space = space
-        self.home = home
-        self.path = home / "favorite-proposals" / (space + ".dpapi")
-        self.lock = FileLock(str(self.path.with_suffix(".lock")), timeout=2)
-
-    @contextmanager
-    def _edit(self):
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.lock:
-                rows = json.loads(Store._unseal(self.path)) if self.path.exists() else []
-                before = json.dumps(rows)
-                for p in rows:
-                    if p["status"] in {"pending", "running"} and time() >= p["deadline"]:
-                        p["status"] = "expired" if p["status"] == "pending" else "uncertain"
-                        p["error"] = "EXPIRED"
-                        _clear(p)
-                yield rows
-                after = json.dumps(rows[-24:])
-                if before != after:
-                    Store._seal(self.path, after.encode())
-        except (OSError, ValueError, KeyError, Timeout) as exc:
-            raise SuiError("STORE_ERROR") from exc
-
-    def submit(self, items, *, recent=None):
-        validate_plan(items)
-        with self._edit() as rows:
-            if rows and rows[-1]["status"] in {"pending", "running"}:
-                raise SuiError("SESSION_BUSY")
-            p = dict(
-                id=uuid4().hex,
-                deadline=int(time()) + TTL,
-                status="pending",
-                changes=[c.model_dump() for c in items],
-                results=["not_sent"] * len(items),
-            )
-            hints = recent.select(self.space, items) if recent else None
-            if hints:
-                p["hints"] = hints
-            rows.append(p)
-            return summary(p)
-
-    def pending(self):
-        with self._edit() as rows:
-            if rows and rows[-1]["status"] == "pending":
-                return rows[-1]
-
-    def status(self, key):
-        with self._edit() as rows:
-            for p in rows:
-                if p["id"] == key:
-                    return summary(p)
-        raise SuiError("INVALID_REQUEST")
-
-    def advance(self, expected, previous, status, results=None, error=None):
-        """Compare the entire proposal under the lock, including order and account."""
-        if diagnostics.is_mcp():
-            raise SuiError("ACCESS_DENIED")
-        with self._edit() as rows:
-            if not rows:
-                raise SuiError("INVALID_REQUEST")
-            p = rows[-1]
-            if p["status"] != previous or any(
-                p.get(k) != expected[k] for k in ("id", "deadline", "changes")
-            ):
-                raise SuiError("SESSION_BUSY")
-            p["status"] = status
-            if error:
-                p["error"] = error
-            else:
-                p.pop("error", None)
-            if results is not None:
-                p["results"] = list(results)
-            if status not in {"pending", "running"}:
-                _clear(p)
-            return summary(p)
 
 
 async def _inbox():
@@ -218,6 +70,8 @@ async def proposal_status(plan_id: str) -> dict:
 
 
 def owner(profile):
+    if profile.get("isLogin") is False:
+        raise SuiError("SESSION_EXPIRED")
     mid = profile.get("mid")
     require(profile.get("isLogin") is True and type(mid) is int and mid > 0)
     return mid
@@ -233,19 +87,34 @@ class FolderIndex:
 
 
 async def folder_indexes(api, mid, changes, check, catalog=None):
-    """One directory and one compact ID list per folder instead of one lookup per BV."""
+    """Compact indexes and expected page counts for fallback invalid-video scans."""
     folders = {f for c in changes for f in (c.source, c.target) if f is not None}
-    if catalog is None and len(folders) + 1 >= len(changes):
-        return {}
+    exact = catalog is None and len(folders) + 1 >= len(changes)
+    if exact:
+        # Cleanup must open the source itself before it can ask for video
+        # membership. Avoid requesting pages from a folder that no longer exists.
+        folders = {c.source for c in changes if c.action == "cleanup"}
+        if not folders:
+            return {}, {}
 
     async def fetch(fid):
-        if fid is None:
-            return catalog if catalog is not None else await api.get("folders", up_mid=mid)
         return await api.get("favorite_ids", media_id=fid, platform="web")
 
-    data = await parallel([None, *sorted(folders)], fetch, check)
-    meta = folder_records(data[None], mid, folders)
-    indexes = {}
+    # A deleted folder has no ID endpoint left to read. A missing key below
+    # means "use an exact lookup"; a present None means "not in the catalog".
+    check()
+    if catalog is None:
+        catalog = await api.get("folders", up_mid=mid)
+    meta = folder_records(catalog, mid, folders)
+    indexes = dict.fromkeys(folders - meta.keys())
+    last_pages = {
+        fid: max(1, (count + 19) // 20)
+        for fid, record in meta.items()
+        if type(count := record.get("media_count")) is int and 0 <= count <= 100_000
+    }
+    if exact:
+        return indexes, last_pages
+    data = await parallel(sorted(meta), fetch, check)
     for fid, record in meta.items():
         rows = data[fid].get("medias")
         count = record.get("media_count")
@@ -265,7 +134,7 @@ async def folder_indexes(api, mid, changes, check, catalog=None):
                     video_ids[bv] = aid
         if len(seen) == count:
             indexes[fid] = FolderIndex(record["title"], record["attr"], seen, pages, video_ids)
-    return indexes
+    return indexes, last_pages
 
 
 async def membership(api, mid, aid, change, indexes):
@@ -274,6 +143,7 @@ async def membership(api, mid, aid, change, indexes):
         return {
             fid: (indexes[fid].name, indexes[fid].attr, (2, aid) in indexes[fid].members)
             for fid in wanted
+            if indexes[fid] is not None
         }
     raw = await api.get("favorite_membership", up_mid=mid, rid=aid, type=2)
     records = folder_records(raw, mid, wanted)
@@ -283,22 +153,30 @@ async def membership(api, mid, aid, change, indexes):
     return {fid: (r["title"], r["attr"], bool(r["fav_state"])) for fid, r in records.items()}
 
 
-async def invalid_in_folder(api, source, requested, check, scanned):
+async def _video_page(api, source, pn):
+    data = await api.get("favorites", media_id=source, pn=pn, ps=20, platform="web")
+    rows, more = data.get("medias"), data.get("has_more", False)
+    if rows is None and "medias" in data:
+        rows = []
+    if not isinstance(rows, list) or len(rows) > 20 or type(more) is not bool:
+        raise SuiError("BAD_RESPONSE")
+    return rows, more
+
+
+async def invalid_in_folder(api, source, requested, check, scanned, last_page=None):
     # Without page hints, scan once per folder, not once per invalid video.
     found = {}
     page = 0
+    empty = 0
     previous = None
     while True:
         page += 1
+        check()
         if (source, page) in scanned:
-            if not scanned[source, page]:
-                break
-            continue
-        check()
-        data = await api.get("favorites", media_id=source, pn=page, ps=20, platform="web")
-        check()
-        rows = data.get("medias") or []
-        require(isinstance(rows, list) and len(rows) <= 20)
+            rows, more = scanned[source, page]
+        else:
+            rows, more = await _video_page(api, source, page)
+            check()
         if rows and any(r.get("bvid") or r.get("bv_id") for r in rows if isinstance(r, dict)):
             require(rows != previous)
         previous = rows
@@ -306,13 +184,19 @@ async def invalid_in_folder(api, source, requested, check, scanned):
             require(isinstance(row, dict))
             bv = row.get("bvid") or row.get("bv_id")
             if bv in requested:
-                require(invalid_candidate(row) and bv not in found)
+                require(bv not in found)
                 found[bv] = (row, page)
         if len(found) == len(requested):
             return found
-        if not rows or data.get("has_more") is not True:
+        if not more:
             break
-    raise SuiError("INVALID_REQUEST")
+        # The platform pages by slots before excluding hidden resources. Even
+        # a completely empty page can precede the candidate. Contradictory
+        # pagination is a read failure, not evidence that a video disappeared.
+        empty = 0 if rows else empty + 1
+        if empty and (page >= last_page if last_page else empty >= 8):
+            raise SuiError("BAD_RESPONSE")
+    return found
 
 
 @dataclass(frozen=True)
@@ -325,6 +209,15 @@ class Checked:
     invalid_flag: int | None
     cover_key: str | None = field(default=None, compare=False)
     duration: int | None = field(default=None, compare=False)
+
+    def identity(self):
+        return [
+            self.aid,
+            self.title,
+            self.author,
+            self.invalid_flag,
+            [[fid, *self.folders[fid]] for fid in sorted(self.folders)],
+        ]
 
     def display(self):
         def describe(fid):
@@ -349,15 +242,24 @@ async def inspect(api, mid, c, check, indexes, row):
     check()
     if row is not None:
         require(row.get("type") == 2)
-        require(invalid_candidate(row) if c.action == "cleanup" else not invalid_candidate(row))
+        if c.action == "cleanup" and not invalid_candidate(row):
+            return Stale(c, "当前没有可核实的失效标记")
+        if c.action != "cleanup" and invalid_candidate(row):
+            return Stale(c, "视频已失效，不能按原建议操作")
         aid = row["id"]
         title = row["title"]
         name = (row.get("upper") or row.get("owner") or {}).get("name") or ""
         flag = row["attr"] if c.action == "cleanup" else None
         key, duration = cover_key(row.get("cover")), row.get("duration")
     else:
-        require(c.action != "cleanup")
-        data = await api.detail(c.bvid, include_cover=True)
+        if c.action == "cleanup":
+            return Stale(c, "在来源夹中未找到这条失效收藏")
+        try:
+            data = await api.detail(c.bvid, include_cover=True)
+        except SuiError as exc:
+            if exc.code == "VIDEO_UNAVAILABLE":
+                return Stale(c, "视频已不可用")
+            raise
         require(data["bvid"] == c.bvid)
         aid, title, name, flag = data["aid"], data["title"], data["uploader"], None
         key, duration = data.get("cover_key"), data.get("total_duration")
@@ -371,11 +273,32 @@ async def inspect(api, mid, c, check, indexes, row):
     check()
     folders = await membership(api, mid, aid, c, indexes)
     check()
-    if c.source is not None:
-        require(folders[c.source][2])
-    if c.target is not None:
-        require(not folders[c.target][2])
-    return Checked(c, aid, title, name, folders, flag, key, duration)
+    if not ({c.source, c.target} - {None}) <= folders.keys():
+        return Stale(c, "未找到来源或目标收藏夹")
+    item = Checked(c, aid, title, name, folders, flag, key, duration)
+    if c.target is not None and folders[c.target][2]:
+        return Stale(c, "目标夹已有此视频", item)
+    if c.source is not None and not folders[c.source][2]:
+        return Stale(c, "来源夹已没有此视频", item)
+    return item
+
+
+def _dependents(rows, stale):
+    """A skipped copy/move must not turn a linked action into a larger removal."""
+    affected = set()
+    copies = set()
+    for i in stale:
+        change = rows[i].change
+        if isinstance(change, Change):
+            affected.add(change.source)
+            if change.action == "copy":
+                copies.add((change.source, change.bvid))
+    for i, item in enumerate(rows):
+        c = item.change
+        if c.action == "delete_folder" and c.source in affected:
+            yield i
+        if c.action in {"move", "cleanup", "remove"} and (c.source, c.bvid) in copies:
+            yield i
 
 
 class Reviewer:
@@ -399,18 +322,19 @@ class Reviewer:
         self._cancelled.set()
 
     def _check(self):
-        if self._cancelled.is_set() or time() >= self.plan["deadline"]:
+        if self._cancelled.is_set():
             raise SuiError("SESSION_BUSY")
 
-    def _require_current(self):
-        require(self.inbox.status(self.plan["id"])["status"] == "pending")
-
-    async def _snapshot(self, api, changes, indexes, *, recheck=False):
+    async def _snapshot(self, api, changes, indexes, last_pages, *, recheck=False):
         videos = {}
         needed = []
+        stale = {}
         now = time()
         for c in changes:
             key = c.source, c.bvid
+            if any(fid in indexes and indexes[fid] is None for fid in (c.source, c.target)):
+                stale[c] = Stale(c, "未找到来源或目标收藏夹")
+                continue
             idx = indexes.get(c.source)
             if idx and c.bvid in idx.pages:
                 self._pages[key] = idx.pages[c.bvid]
@@ -425,24 +349,19 @@ class Reviewer:
                 and not (recheck and c.action == "cleanup")
             ):
                 row = hint[1]
-                if idx:
-                    require((2, row["id"]) in idx.members)
+                if idx and (2, row["id"]) not in idx.members:
+                    stale[c] = Stale(c, "来源夹已没有此视频")
+                    continue
                 videos[key] = row
                 continue
             if key in self._pages:
                 needed.append((c.source, self._pages[key]))
 
         async def page(key):
-            source, pn = key
-            data = await api.get("favorites", media_id=source, pn=pn, ps=20, platform="web")
-            rows = data.get("medias") or []
-            require(isinstance(rows, list) and len(rows) <= 20)
-            return rows, data.get("has_more") is True
+            return await _video_page(api, *key)
 
         pages = await parallel(needed, page, self._check, width=3)
-        scanned = {}
-        for (fid, pn), (rows, more) in pages.items():
-            scanned[fid, pn] = more
+        for (fid, _), (rows, _) in pages.items():
             for row in rows:
                 require(isinstance(row, dict))
                 key = fid, row.get("bvid") or row.get("bv_id")
@@ -452,20 +371,29 @@ class Reviewer:
 
         missing = {}
         for c in changes:
-            if c.action == "cleanup" and (c.source, c.bvid) not in videos:
+            if c not in stale and c.action == "cleanup" and (c.source, c.bvid) not in videos:
                 missing.setdefault(c.source, set()).add(c.bvid)
         for source, wanted in missing.items():
-            found = await invalid_in_folder(api, source, wanted, self._check, scanned)
+            found = await invalid_in_folder(
+                api, source, wanted, self._check, pages, last_pages.get(source)
+            )
             for bv, (row, pn) in found.items():
                 self._pages[source, bv] = pn
                 videos[source, bv] = row
 
         async def read(c):
+            if c in stale:
+                return stale[c]
             item = await inspect(
                 api, self.mid, c, self._check, indexes, videos.get((c.source, c.bvid))
             )
-            if c.source in indexes and c.bvid in indexes[c.source].video_ids:
-                require(indexes[c.source].video_ids[c.bvid] == item.aid)
+            idx = indexes.get(c.source)
+            if (
+                idx
+                and isinstance(item, Checked)
+                and idx.video_ids.get(c.bvid, item.aid) != item.aid
+            ):
+                return Stale(c, "视频编号已变化")
             return item
 
         checked = await parallel(changes, read, self._check)
@@ -474,10 +402,10 @@ class Reviewer:
     async def open(self):
         if diagnostics.is_mcp():
             raise SuiError("ACCESS_DENIED")
-        p = self.inbox.pending()
-        if not p or (self.request_id is not None and self.request_id != p["id"]):
-            return {"status": "empty"}
-        if self.plan is not None and self.plan["id"] != p["id"]:
+        key = self.plan["id"] if self.plan else self.request_id
+        p = self.inbox.pending(key)
+        if not p:
+            self.checked = ()
             return {"status": "empty"}
         self.plan = p
         with diagnostics.approval(self.inbox.home, "review_open", p["id"]) as trace:
@@ -494,6 +422,14 @@ class Reviewer:
             c = changes[int(key)]
             if isinstance(c, Change):
                 self._hints.setdefault((c.source, c.bvid), entry)
+        saved = p.get("selection", {})
+        for key in saved:
+            c = changes[int(key)]
+            if c.action == "cleanup":
+                # A restored destructive choice needs the current invalid flag.
+                hint = self._hints.pop((c.source, c.bvid), None)
+                if hint and "page" in hint[1]:
+                    self._pages[c.source, c.bvid] = hint[1]["page"]
         self._check()
         async with self.api.pool():
             self.mid = owner(await self.api.get("profile"))
@@ -523,24 +459,47 @@ class Reviewer:
                 )
                 by_change.update(zip(folders, rows, strict=True))
             if videos:
-                indexes = await folder_indexes(self.api, self.mid, videos, self._check, catalog)
-                rows = await self._snapshot(self.api, videos, indexes)
+                indexes, last_pages = await folder_indexes(
+                    self.api, self.mid, videos, self._check, catalog
+                )
+                rows = await self._snapshot(self.api, videos, indexes, last_pages)
                 by_change.update(zip(videos, rows, strict=True))
-            checked = tuple(by_change[c] for c in changes)
+            checked = [by_change[c] for c in changes]
         self._check()
-        if p.get("error") == "RATE_LIMITED":
-            # Successful manual reload, after a preflight with no write attempts.
-            self.inbox.advance(p, "pending", "pending")
-            p.pop("error", None)
-        else:
-            self._require_current()
-        self.checked = checked
+        stale = {i for i, item in enumerate(checked) if isinstance(item, Stale)}
+        for i in _dependents(checked, stale):
+            if i not in stale:
+                item = checked[i]
+                checked[i] = Stale(item.change, "关联的视频操作已变化，已暂停移除", item)
+        matched = {
+            str(i): saved[str(i)]
+            for i, item in enumerate(checked)
+            if not isinstance(item, Stale) and str(i) in saved and saved[str(i)] == item.identity()
+        }
+        # Even an otherwise valid move can lose its checkmark (for example,
+        # the target has been renamed). Do not restore a larger removal alone.
+        for i in _dependents(checked, map(int, saved.keys() - matched.keys())):
+            matched.pop(str(i), None)
+        # Reopening can forget stale choices; it never selects new ones.
+        self.inbox.save(p, matched, reviewed=True)
+        self.checked = tuple(checked)
         return {
             **summary(p),
             "enabled": self.enabled,
             "interactive": self.request_id is not None,
+            "selected": [int(key) for key in matched],
             "rows": [item.display() for item in self.checked],
         }
+
+    def save_selection(self, selection):
+        self._check()
+        require(self.plan and self.checked and isinstance(selection, list))
+        require(all(type(i) is int and 0 <= i < len(self.checked) for i in selection))
+        chosen = sorted(set(selection))
+        require(len(chosen) == len(selection))
+        require(not any(isinstance(self.checked[i], Stale) for i in chosen))
+        self.inbox.save(self.plan, {str(i): self.checked[i].identity() for i in chosen})
+        return chosen
 
     def reject(self):
         require(self.plan is not None)
@@ -552,22 +511,47 @@ class Reviewer:
         with diagnostics.approval(
             self.inbox.home, "review_execute", (self.plan or {}).get("id", "")
         ) as trace:
-            result = await self._execute(selection)
+            with self.inbox.execution():
+                result = await self._execute(selection)
             trace.receipt(result)
             return result
+
+    async def _preflight(self, api, chosen):
+        """Only confirmed, unchanged rows can reach the writer. Global errors still abort."""
+        require(owner(await api.get("profile")) == self.mid)
+        videos = [i for i in chosen if isinstance(self.checked[i], Checked)]
+        folders = [i for i in chosen if isinstance(self.checked[i], CheckedFolder)]
+        catalog = await api.get("folders", up_mid=self.mid) if folders else None
+        indexes = {}
+        stale = set()
+        if videos:
+            changes = [self.checked[i].change for i in videos]
+            indexes, last_pages = await folder_indexes(api, self.mid, changes, self._check, catalog)
+            fresh = await self._snapshot(api, changes, indexes, last_pages, recheck=True)
+            stale.update(
+                i for i, current in zip(videos, fresh, strict=True) if current != self.checked[i]
+            )
+        if folders:
+            changed = await favorite_folders.verify_selection(
+                api,
+                self.mid,
+                [self.checked[i] for i in folders],
+                self._check,
+                catalog=catalog,
+                known_members={fid: idx.members for fid, idx in indexes.items() if idx},
+            )
+            stale.update(i for i in folders if self.checked[i].change.source in changed)
+        return stale.union(_dependents(self.checked, stale))
 
     async def _execute(self, selection):
         if not self.enabled and not (self.plan and self.request_id == self.plan["id"]):
             raise SuiError("ACCESS_DENIED")
-        require(self.plan and self.checked and isinstance(selection, list) and selection)
-        require(all(type(i) is int and 0 <= i < len(self.checked) for i in selection))
-        chosen = sorted(set(selection))
-        require(len(chosen) == len(selection))
-        self._check()
-        self._require_current()
+        require(selection)
+        chosen = self.save_selection(selection)
         if self.confirm([self.checked[i] for i in chosen]) is not True:
             return self.inbox.status(self.plan["id"])
-        results = ["skipped"] * len(self.checked)
+        self._check()
+        results = ["stale" if isinstance(item, Stale) else "skipped" for item in self.checked]
         for i in chosen:
             results[i] = "not_sent"
         self.inbox.advance(self.plan, "pending", "running", results)
@@ -576,35 +560,24 @@ class Reviewer:
         try:
             with self.lease(self.inbox.space) as (api, post):
                 async with api.pool():
-                    require(owner(await api.get("profile")) == self.mid)
-                    selection = tuple(self.checked[i] for i in chosen)
-                    videos = tuple(r for r in selection if isinstance(r, Checked))
-                    folders = tuple(r for r in selection if isinstance(r, CheckedFolder))
-                    catalog = await api.get("folders", up_mid=self.mid) if folders else None
-                    indexes = {}
-                    if videos:
-                        changes = [r.change for r in videos]
-                        indexes = await folder_indexes(api, self.mid, changes, self._check, catalog)
-                        fresh = await self._snapshot(api, changes, indexes, recheck=True)
-                        require(fresh == videos)
-                    if folders:
-                        await favorite_folders.verify_selection(
-                            api,
-                            self.mid,
-                            folders,
-                            self._check,
-                            catalog=catalog,
-                            known_members={fid: idx.members for fid, idx in indexes.items()},
-                        )
-                    await self._apply(api, post, chosen, results)
+                    excluded = await self._preflight(api, chosen)
+                    for i in excluded.intersection(chosen):
+                        results[i] = "stale"
+                    eligible = [i for i in chosen if i not in excluded]
+                    await self._apply(api, post, eligible, results)
                     if "uncertain" in results:
+                        folders = any(isinstance(self.checked[i], CheckedFolder) for i in eligible)
                         final = "partial" if folders and "applied" in results else "uncertain"
                     elif "copied" in results:
                         final = "partial"
+                    elif any(results[i] != "applied" for i in chosen):
+                        final = "partial" if "applied" in results else "stale"
         except Exception as exc:
             # Never retry: a timed-out server may have committed the request.
             error = exc.code if isinstance(exc, SuiError) else "INTERNAL_ERROR"
-            if error == "RATE_LIMITED" and all(s in {"not_sent", "skipped"} for s in results):
+            if error in {"RATE_LIMITED", "BAD_RESPONSE"} and all(
+                s in {"not_sent", "skipped", "stale"} for s in results
+            ):
                 # No POST began. Keep this plan, but require a new review and native confirmation.
                 self.checked = ()
                 return self.inbox.advance(
@@ -616,8 +589,6 @@ class Reviewer:
                 final = "partial"
             else:
                 final = "stale" if error in ("INVALID_REQUEST", "SESSION_BUSY") else "failed"
-        if time() >= self.plan["deadline"]:
-            return self.inbox.status(self.plan["id"])
         return self.inbox.advance(self.plan, "running", final, results, error)
 
     async def _apply(self, api, post, chosen, results):
@@ -674,14 +645,17 @@ class Reviewer:
 
         for i in renames:
             await self._write(api, post, [i], results, [after_moves(i)])
-            if results[i] != "applied":
+            if results[i] not in {"applied", "stale"}:
                 return
         if deletes:
             items = [after_moves(i) for i in deletes]
             if groups or renames:
                 diagnostics.begin_group()
-                await favorite_folders.verify_selection(api, self.mid, items, self._check)
-            await self._write(api, post, deletes, results, items)
+                changed = await favorite_folders.verify_selection(api, self.mid, items, self._check)
+                deletes = [i for i in deletes if self.checked[i].change.source not in changed]
+                items = [item for item in items if item.change.source not in changed]
+            if deletes:
+                await self._write(api, post, deletes, results, items)
 
     async def _write(self, api, post, group, results, items):
         diagnostics.begin_group()
@@ -689,7 +663,9 @@ class Reviewer:
         folders = isinstance(items[0], CheckedFolder)
         if folders and c.action == "rename_folder":
             self._check()
-            await favorite_folders.verify_rename(api, self.mid, items[0])
+            if not await favorite_folders.verify_rename(api, self.mid, items[0]):
+                results[group[0]] = "stale"
+                return
         self._check()
         for i in group:
             results[i] = "uncertain"
@@ -720,7 +696,7 @@ class Reviewer:
             self.inbox.advance(self.plan, "running", "running", results)
             return
         try:
-            indexes = await folder_indexes(api, self.mid, [r.change for r in items], self._check)
+            indexes, _ = await folder_indexes(api, self.mid, [r.change for r in items], self._check)
         except SuiError as exc:
             if exc.code != "BAD_RESPONSE":
                 raise

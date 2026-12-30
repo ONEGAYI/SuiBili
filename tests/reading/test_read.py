@@ -1,10 +1,12 @@
 """Synthetic API fixtures only: no account, WBI, or media download."""
 
+import asyncio
 import json
 
 import pytest
 
 from suibili.contracts import SuiError
+from suibili.explore import danmaku
 from suibili.reading import extract
 
 URL = "BV1234567890?p=4"
@@ -126,6 +128,164 @@ async def test_query_and_window_before_paging():
     assert (await extract(api, URL, at_ms=5200, window_ms=0))["items"][0]["text"] == "DSP #5"
     miss = await extract(api, URL, query="does not exist")
     assert miss["items"] == [] and miss["subtitle_status"] == "available"
+
+
+async def test_filtered_continuation_reuses_only_projected_data_across_page_sizes():
+    api = Fake()
+    cache = {}
+    options = dict(cache=cache, query="dSp", at_ms=5000, window_ms=3000, lang="zh")
+    first = await extract(api, URL + "&private=1", limit=1, **options)
+    assert first["total"] == 3 and first["items"][0]["text"] == "DSP #3"
+    first["chapters"][0]["title"] = "被调用方修改"
+    last = await extract(api, first["url"], cursor=first["next_cursor"], limit=2, **options)
+    assert [item["text"] for item in last["items"]] == ["DSP #5", "DSP #7"]
+    assert last["total"] == 3 and last["next_cursor"] is None
+    assert last["chapters"][0]["title"] == "序" and last["language"] == "zh-CN"
+    assert [action for action, _ in api.calls] == ["detail", "player", "subtitle"]
+    assert "private" not in repr(cache) and "mid" not in repr(cache)
+
+
+@pytest.mark.parametrize("read", [extract, danmaku])
+@pytest.mark.parametrize("failed_refresh", [False, True])
+@pytest.mark.parametrize("old_url", [URL, "av100?p=4"])
+async def test_late_timeline_load_cannot_reverse_a_newer_refresh(read, failed_refresh, old_url):
+    api = Fake()
+    started, release = asyncio.Event(), asyncio.Event()
+    fetches = 0
+
+    async def timeline(_):
+        nonlocal fetches
+        fetches += 1
+        if fetches == 1:
+            started.set()
+            await release.wait()
+            letters = "ACD"
+        elif fetches == 2 and failed_refresh:
+            raise SuiError("RATE_LIMITED")
+        else:
+            letters = "ABCD"
+        if read is danmaku:
+            body = "".join(f'<d p="{i}">{c}</d>' for i, c in enumerate(letters))
+            return f"<i>{body}</i>".encode()
+        return {"body": [{"from": i, "to": i + 1, "content": c} for i, c in enumerate(letters)]}
+
+    api.subtitle = api.danmaku = timeline
+    opts = dict(cache={}, limit=2)
+    if read is extract:
+        opts["mode"] = "page"
+    delayed = asyncio.create_task(read(api, old_url, **opts))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        if failed_refresh and read is danmaku:
+            with pytest.raises(SuiError, match="RATE_LIMITED"):
+                await read(api, URL, **opts)
+        else:
+            current = await read(api, URL, **opts)
+            if failed_refresh:
+                assert current["subtitle_status"] == "rate_limited"
+            else:
+                assert current["total"] == 4
+    finally:
+        release.set()
+        older = await delayed
+    assert older["total"] == 3
+    cursor = (older if failed_refresh else current)["next_cursor"]
+    last = await read(api, URL, cursor=cursor, **opts)
+    assert last["total"] == 4 and [row["text"] for row in last["items"]] == ["C", "D"]
+    assert fetches == (3 if failed_refresh else 2)
+
+
+async def test_short_link_resolved_after_a_failed_canonical_refresh_cannot_fill_the_cache():
+    old, new = Fake(), Fake()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_detail(url):
+        started.set()
+        await release.wait()
+        return DETAIL
+
+    old.detail = slow_detail
+    old.document = {"body": CUES[:3]}
+    new.document = SuiError("RATE_LIMITED")
+    opts = dict(mode="page", limit=2, cache={})
+    delayed = asyncio.create_task(extract(old, "https://b23.tv/test", **opts))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert (await extract(new, URL, **opts))["subtitle_status"] == "rate_limited"
+    finally:
+        release.set()
+        first = await delayed
+    new.document = {"body": CUES}
+    tail = await extract(new, URL, cursor=first["next_cursor"], **opts)
+    assert tail["total"] == 10 and len(new.calls) == 6
+
+
+async def test_continuation_expires_from_original_fetch_and_does_not_keep_errors(monkeypatch):
+    from suibili.reading import continuation
+
+    now = 1000
+    monkeypatch.setattr(continuation, "monotonic", lambda: now)
+    api = Fake()
+    options = dict(mode="page", limit=1, cache={})
+    first = await extract(api, URL, **options)
+    now += 299
+    second = await extract(api, URL, cursor=first["next_cursor"], **options)
+    assert len(api.calls) == 3
+    now += 1
+    api.document = SuiError("RATE_LIMITED")
+    failed = await extract(api, URL, cursor=second["next_cursor"], **options)
+    assert failed["subtitle_status"] == "rate_limited" and not failed["items"]
+    api.document = {"body": [dict(row, content="新字幕") for row in CUES]}
+    again = await extract(api, URL, cursor=second["next_cursor"], **options)
+    assert again["items"][0]["text"] == "新字幕"
+    assert [op for op, _ in api.calls] == ["detail", "player", "subtitle"] * 3
+
+
+async def test_only_four_most_recent_part_reads_are_kept_in_one_cache():
+    api = Fake()
+    options = dict(mode="page", limit=1, cache={})
+    pages = []
+    for p in range(1, 6):
+        api.metadata = dict(DETAIL, page=p, cid=440 + p)
+        pages.append(await extract(api, f"BV1234567890?p={p}", **options))
+    assert len(api.calls) == 15
+    for p in (2, 1):
+        prior = pages[p - 1]
+        api.metadata = dict(DETAIL, page=p, cid=440 + p)
+        page = await extract(api, prior["url"], cursor=prior["next_cursor"], **options)
+        assert page["cid"] == prior["cid"]
+    assert [op for op, _ in api.calls[15:]] == ["detail", "player", "subtitle"]
+    assert api.calls[15] == ("detail", pages[0]["url"])
+
+
+@pytest.mark.parametrize("reference", ["BV1234567890", "av100", "https://b23.tv/test"])
+async def test_can_continue_with_the_canonical_part_url_in_the_result(reference):
+    api = Fake()
+    api.metadata = dict(DETAIL, page=1)
+    options = dict(mode="page", limit=1, cache={})
+    first = await extract(api, reference, **options)
+    second = await extract(api, first["url"], cursor=first["next_cursor"], **options)
+    assert second["items"][0]["text"] == "DSP #1" and len(api.calls) == 3
+    third = await extract(api, first["bvid"], cursor=second["next_cursor"], **options)
+    assert third["items"][0]["text"] == "FFT #2" and len(api.calls) == 3
+
+
+async def test_cached_pages_still_reject_other_tracks_parts_and_filters_and_recheck_access():
+    api = Fake()
+    options = dict(mode="page", limit=2, cache={})
+    first = await extract(api, URL, **options)
+    options["cursor"] = first["next_cursor"]
+    for changed in ({"lang": "ai-zh"}, {"query": "FFT"}, {"window_ms": 50}, {"at_ms": 5000}):
+        with pytest.raises(SuiError, match="INVALID_CURSOR"):
+            await extract(api, URL, **options, **changed)
+    api.metadata = dict(DETAIL, page=5, cid=555)
+    with pytest.raises(SuiError, match="INVALID_CURSOR"):
+        await extract(api, "BV1234567890?p=5", **options)
+    api.metadata = DETAIL
+    api.authenticated = False
+    api.player = {"need_login_subtitle": True}
+    anonymous = await extract(api, URL, **options)
+    assert anonymous["subtitle_status"] == "login_required" and not anonymous["items"]
 
 
 async def test_cursor_tied_to_part_language_and_filter():

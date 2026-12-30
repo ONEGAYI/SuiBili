@@ -178,7 +178,80 @@ async def test_media_grant_and_input_bounds_before_network(service):
     mcp, calls = service
     denied = await covers(mcp, BV[:1], scopes=("favorites",))
     assert denied.structuredContent == {"error": "ACCESS_DENIED"}
-    for ids in ([], BV, ["https://example.invalid"], [BV[0], "bad"]):
+    for ids in ([], ["https://example.invalid"], [BV[0], "bad"], [*BV, "bad"]):
         invalid = await covers(mcp, ids)
         assert invalid.structuredContent == {"error": "INVALID_REQUEST"}
     assert not calls
+
+
+async def test_default_search_page_renders_numbered_continuation_sheets(service, monkeypatch):
+    from PIL import Image, ImageDraw
+
+    numbers = []
+    original = ImageDraw.ImageDraw.text
+
+    def draw(self, xy, text, *args, **kw):
+        if str(text).isdigit():
+            numbers.append(int(text))
+        return original(self, xy, text, *args, **kw)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw)
+
+    mcp, calls = service
+    # One default search page. Position 10 repeats the first video; the
+    # earlier unavailable slots must not renumber or drop that last entry.
+    reply = await covers(mcp, BV[:9] + [BV[0]])
+    assert [block.type for block in reply.content] == ["text", "image", "image"]
+    payload = reply.structuredContent
+    assert [row["index"] for row in payload["items"]] == list(range(1, 11))
+    assert payload["sheets"] == [{"first": 1, "last": 9}, {"first": 10, "last": 10}]
+    assert payload["items"][9]["bvid"] == BV[0]
+    assert len(calls) == 18
+    assert all(block.data[:40] not in str(payload) for block in reply.content[1:])
+    with Image.open(BytesIO(base64.b64decode(reply.content[2].data))) as image:
+        assert image.size == (340, 232)
+        assert image.getpixel((160, 90))[0] > 220
+    assert numbers == list(range(1, 11))
+
+
+async def test_cover_page_without_any_usable_images_does_not_shift_later_numbers(service):
+    mcp, calls = service
+    reply = await covers(mcp, [BV[9]] * 9 + BV[:9] + [BV[2]])
+    assert [b.type for b in reply.content] == ["text", "image", "image"]
+    assert reply.structuredContent["sheets"] == [
+        {"first": 10, "last": 18},
+        {"first": 19, "last": 19},
+    ]
+    assert [r["status"] for r in reply.structuredContent["items"][:9]] == ["unavailable"] * 9
+    assert len(calls) == 19
+
+
+async def test_cover_limit_stops_network_across_sheets():
+    from suibili.contracts import SuiError
+
+    api = AsyncMock(spec=ReadingApi)
+    api.detail.side_effect = SuiError("RATE_LIMITED")
+    data = await render(api, [f"BV{i:010}" for i in range(103)], CoverLinks())
+    assert [r["status"] for r in data["items"]] == ["RATE_LIMITED"] * 103
+    assert api.detail.await_count == 1 and not api.cover.await_count
+    assert "jpeg" not in data and "jpegs" not in data
+
+
+async def test_covers_for_one_large_list_never_refetch_known_metadata():
+    # One response can now span multiple upstream pages. Fetching one missing
+    # URL should not evict the remaining known rows as sheets are produced.
+    rows = [{"bvid": f"BV{i:010}", "cover_url": url(i) if i else None} for i in range(161)]
+    links = CoverLinks()
+    links.remember({"items": rows})
+    api = AsyncMock(spec=ReadingApi)
+
+    async def detail(bv):
+        return {"bvid": bv, "cover_url": url(int(bv[2:]))}
+
+    api.detail.side_effect = detail
+    api.cover.return_value = jpeg("blue")
+    result = await render(api, [row["bvid"] for row in rows], links)
+    assert len(result["jpegs"]) == 18
+    assert result["sheets"][-1] == {"first": 154, "last": 161}
+    assert api.detail.await_count == 1
+    api.detail.assert_awaited_once_with(rows[0]["bvid"])

@@ -3,6 +3,7 @@
 import os
 import shutil
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from functools import partial, wraps
 from pathlib import Path
 from typing import Any, ParamSpec
@@ -181,16 +182,22 @@ async def list_videos(
         else:
             remember = partial(recent.remember, space, target)
 
-    result = await library.list_videos(
-        Api(Network(), cookies, on_expired=auth.expire_if_current),
-        source=source,
-        target=target,
-        limit=limit,
-        cursor=position,
-        include_cover=include_cover,
-        remember=remember,
-        directory=directory,
-    )
+    api = Api(Network(), cookies, on_expired=auth.expire_if_current)
+    # Reuse one transport across upstream pages. A directory continuation
+    # already in memory should need no transport at all.
+    async with nullcontext() if directory and directory.rows else api.pool():
+        result = await library.list_videos(
+            api,
+            source=source,
+            target=target,
+            limit=limit,
+            cursor=position,
+            include_cover=include_cover,
+            remember=remember,
+            directory=directory,
+        )
+    if result.get("partial_error"):
+        diagnostics.partial_error(result["partial_error"])
     if result.get("next_cursor") is not None:
         result["next_cursor"] = scope.seal(result["next_cursor"])
     if directory is not None:
@@ -199,11 +206,43 @@ async def list_videos(
     return result
 
 
+class Timelines:
+    """Per-server continuations. Don't keep a ticket or mix private and public tracks."""
+
+    def __init__(self):
+        self.subtitles = {}
+        self.danmaku = {}
+        self._private = {}
+        self._marker = None
+
+    def for_login(self, ticket: str) -> dict:
+        scope = PrivateCursors(ticket, "subtitle-continuation")
+        if self._marker:
+            try:
+                scope.open(self._marker)
+            except SuiError:
+                pass
+            else:
+                return self._private
+        self._marker = scope.seal("subtitles")
+        self._private = {}
+        return self._private
+
+
 @public
-async def extract(url: str, *, account: bool = False, **filters) -> Result:
+async def extract(
+    url: str, *, account: bool = False, timelines: Timelines | None = None, **filters
+) -> Result:
     from . import reading
 
-    return await reading.extract(await _content(account), url, **filters)
+    if account and timelines is not None:
+        auth, cookies = await _access("content")
+        api = Api(Network(), cookies, on_expired=auth.expire_if_current)
+        cache = timelines.for_login(cookies["SESSDATA"])
+    else:
+        api = await _content(account)
+        cache = timelines.subtitles if timelines is not None else None
+    return await reading.extract(api, url, cache=cache, **filters)
 
 
 @public
@@ -221,10 +260,11 @@ async def comments(url: str, *, account: bool = False, **filters) -> Result:
 
 
 @public
-async def danmaku(url: str, **filters) -> Result:
+async def danmaku(url: str, *, timelines: Timelines | None = None, **filters) -> Result:
     from . import explore
 
-    return await explore.danmaku(await _content(False), url, **filters)
+    cache = timelines.danmaku if timelines is not None else None
+    return await explore.danmaku(await _content(False), url, cache=cache, **filters)
 
 
 @public
@@ -313,6 +353,7 @@ async def note(
     timestamps_ms: list[int] | None = None,
     lead: str = "",
     points: list[str] | None = None,
+    new_version: bool = False,
     asr_fallback: bool = False,
     provider: str | None = None,
 ) -> Result:
@@ -325,6 +366,8 @@ async def note(
         _grant("content")
     from .notes import service
 
+    if type(new_version) is not bool:
+        raise SuiError("INVALID_REQUEST")
     root = _library_path(library)
     annotations = service.validate(
         start_ms, duration_ms, frames, count, timestamps_ms, lead, points, asr_fallback
@@ -352,6 +395,7 @@ async def note(
         marks=timestamps_ms,
         lead=lead,
         points=annotations,
+        new_version=new_version,
         config=settings,
         verify=verify,
     )
@@ -367,12 +411,19 @@ async def _saved_library(library: str | None, account: bool) -> Path:
 
 @public
 async def find(
-    query: str, *, account: bool = False, library: str | None = None, limit: int = 10
+    query: str,
+    *,
+    account: bool = False,
+    library: str | None = None,
+    limit: int = 10,
+    cursor: str | None = None,
 ) -> Result:
     _grant("notes")
     from .notes import index
 
-    return {"items": index.search(await _saved_library(library, account), query, limit=limit)}
+    return index.search_page(
+        await _saved_library(library, account), query, limit=limit, cursor=cursor
+    )
 
 
 @public

@@ -36,12 +36,13 @@ async def client(home, key=None, *, items=None):
                 "action": "cleanup",
                 "reason": "平台标记为失效",
             }
-            for i in range(3)
+            for i in range(4)
         ]
         reply = (
             await c.call_tool("bili_fav_propose", {"changes": items, "open_review": False})
         ).structuredContent
         assert reply["status"] == "pending"
+        assert "deadline" not in reply and "selected" not in reply
         return reply["id"]
 
 
@@ -69,6 +70,8 @@ def test_local_only_approval(tmp_path, monkeypatch):
         )
     )
     key = asyncio.run(client(tmp_path))
+    second = asyncio.run(client(tmp_path))
+    assert key != second and asyncio.run(client(tmp_path, key))["status"] == "pending"
     calls = []
     images = []
 
@@ -108,14 +111,14 @@ def test_local_only_approval(tmp_path, monkeypatch):
                         title="待核对的旧收藏",
                         attr=1,
                         fav_state=int(req.url.params.get("rid") not in calls),
-                        media_count=3 - len(calls),
+                        media_count=4 - len(calls),
                     )
                 ]
             }
         elif req.url.path.endswith("/ids"):
             result = [
                 dict(id=100 + i, type=2, bvid=f"BV012345678{i}")
-                for i in range(3)
+                for i in range(4)
                 if str(100 + i) not in calls
             ]
         else:
@@ -126,15 +129,15 @@ def test_local_only_approval(tmp_path, monkeypatch):
                         type=2,
                         id=100 + i,
                         bvid=f"BV012345678{i}",
-                        attr=9,
-                        title="已失效视频",
+                        attr=9 if i != 3 else 0,
+                        title="已失效视频" if i != 3 else "已恢复的教程",
                         upper={"name": "样例作者"},
                         cover="https://i1.hdslb.com/bfs/archive/" + "a" * 32 + ".jpg"
                         if i != 1
                         else "",
                         duration=125,
                     )
-                    for i in range(3)
+                    for i in range(4)
                     if str(100 + i) not in calls
                 ],
                 "has_more": False,
@@ -154,6 +157,18 @@ def test_local_only_approval(tmp_path, monkeypatch):
         return win32con.IDNO if len(decisions) == 1 else win32con.IDYES
 
     monkeypatch.setattr(win32gui, "MessageBox", mock_prompt)
+
+    async def reopen(*, seed=False):
+        checker = await favorites.local_reviewer(False, None, request_id=key)
+        state = await checker.open()
+        if seed:
+            assert state["selected"] == []
+            checker.save_selection([1])
+        else:
+            assert state["selected"] == [0, 2]
+        checker.cancel()
+
+    asyncio.run(reopen(seed=True))
     w = approval_window(request_id=key)
     errors = []
 
@@ -161,13 +176,20 @@ def test_local_only_approval(tmp_path, monkeypatch):
         try:
             assert w.events.loaded.wait(12)
             d = Driver(w)
-            d.wait("document.querySelectorAll('.intent').length===3")
+            d.wait("document.querySelectorAll('.intent').length===4")
+            d.selected(1)
+            assert d.js("document.querySelector('#accept-1').getAttribute('aria-checked')==='true'")
+            assert d.js("document.querySelector('#accept-3').disabled")
+            assert d.js("document.querySelector('.intent.stale').innerText.includes('失效标记')")
+            assert not d.js("!!document.querySelector('.timer')")
             loaded = "document.querySelectorAll('.intent .cover img').length===2 && [...document.querySelectorAll('.intent .cover img')].every(i=>i.naturalWidth===320)"
             d.wait(loaded)
             assert len(images) == 1 and d.js(
                 "document.querySelector('.cover span').textContent==='02:05'"
             )
             assert not calls
+            d.click("#clear")
+            d.selected(0)
             assert d.js(
                 "document.querySelector('#execute').disabled && !!document.querySelector('#all,#invert')"
             )
@@ -190,6 +212,10 @@ def test_local_only_approval(tmp_path, monkeypatch):
             d.selected(3)
             d.click("#accept-1", 2)
             d.selected(2)
+            d.wait("document.querySelector('#draft')?.dataset.saved==='true'")
+            # A separate local reader sees only the current matching saved choices.
+            asyncio.run(reopen())
+            assert not calls and not decisions
             d.click("#search")
             d.cdp("Input.insertText", text="BV0123456780")
             d.wait("document.querySelectorAll('.intent').length===1")
@@ -210,7 +236,8 @@ def test_local_only_approval(tmp_path, monkeypatch):
             assert not d.js("document.body.innerText.includes('写入已关闭')")
             d.shot("cleanup-receipt")
             receipt = asyncio.run(client(tmp_path, key))
-            assert receipt["results"] == ["applied", "skipped", "applied"]
+            assert receipt["results"] == ["applied", "skipped", "applied", "stale"]
+            assert asyncio.run(client(tmp_path, second))["status"] == "pending"
         except Exception as e:
             errors.append(e)
         finally:
@@ -233,6 +260,9 @@ def test_mixed_drag_in_readonly():
         def cancel(self):
             pass
 
+        def save_selection(self, indices):
+            return sorted(indices)
+
         async def open(self):
             source = {"name": "技术", "id": "11", "visibility": "私密"}
             target = {"name": "实用技能", "id": "12", "visibility": "公开"}
@@ -254,7 +284,8 @@ def test_mixed_drag_in_readonly():
                 )
                 for i, action in enumerate(["copy", "remove"] + ["move"] * 240)
             ]
-            return dict(status="pending", rows=rows, deadline=int(time.time() + 300), enabled=False)
+            rows[3]["stale"] = "目标夹已有此视频"
+            return dict(status="pending", rows=rows, enabled=False)
 
     assert isolated()
     w = approval_window(Mixed())
@@ -267,6 +298,11 @@ def test_mixed_drag_in_readonly():
             d.wait("document.querySelectorAll('.intent').length===242")
             d.fits()
             assert not d.js("'execute' in window.pywebview.api")
+            assert d.js("document.querySelector('#accept-3').disabled")
+            assert d.js(
+                "document.querySelector('.intent.stale').innerText.includes('目标夹已有此视频')"
+            )
+            assert not d.js("!!document.querySelector('.timer')")
             d.mouse("Pressed", d.point("#accept-0"))
             middle = d.point("#accept-1")
             d.mouse("Moved", middle)
@@ -276,6 +312,24 @@ def test_mixed_drag_in_readonly():
                 "document.querySelector('#accept-2').getAttribute('aria-checked')==='false'"
             )
             assert d.js("document.querySelector('#execute').disabled")
+            d.click("#clear")
+            d.selected(0)
+            # An unavailable row is neither a selection nor a marquee origin.
+            gap = d.point(".intent.stale")
+            following = d.point("#accept-4")
+            d.mouse("Pressed", gap)
+            d.mouse("Moved", following)
+            d.mouse("Released", following)
+            d.selected(0)
+            # Ending the drag inside the gap must not select the next valid row.
+            d.mouse("Pressed", d.point("#accept-2"))
+            d.mouse("Moved", gap)
+            d.mouse("Released", gap)
+            d.wait("document.querySelector('#accept-2').getAttribute('aria-checked')==='true'")
+            assert d.js(
+                "document.querySelector('#accept-4').getAttribute('aria-checked')==='false'"
+            )
+            d.selected(1)
             d.click("#clear")
             a = d.point(".intent .marquee-origin")
             b = d.point("#accept-2")
@@ -288,7 +342,7 @@ def test_mixed_drag_in_readonly():
             d.wait("document.querySelectorAll('.intent').length===160")
             d.selected(1)
             d.click("#invert")
-            d.selected(159)
+            d.selected(158)
             d.click("#clear")
             d.selected(0)
             assert d.js("document.querySelector('#picked').dataset.count==='2'")
@@ -306,7 +360,10 @@ def test_mixed_drag_in_readonly():
             d.click("#tab-all")
             d.wait("document.querySelectorAll('.intent').length===242")
             d.key("a", ctrl=True)
-            d.selected(242)
+            d.selected(241)
+            assert d.js(
+                "document.querySelector('#accept-3').getAttribute('aria-checked')==='false'"
+            )
             w.resize(820, 550)
             d.wait("innerWidth<=830")
             d.fits()
@@ -588,10 +645,14 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
                 assert not posts
                 d.click("#retry-load")
                 d.wait("document.querySelectorAll('.folder-action').length===4")
-                d.selected(0)
-                d.click("#accept-0")
-                d.click("#accept-2")
                 d.selected(2)
+                assert d.js(
+                    "document.querySelector('#accept-0').getAttribute('aria-checked')==='true'"
+                )
+                assert d.js(
+                    "document.querySelector('#accept-2').getAttribute('aria-checked')==='true'"
+                )
+                assert len(decisions) == 2 and not posts
                 d.click("#execute")
             d.wait("document.querySelector('#outcome')?.dataset.status==='applied'")
             assert posts == (["del"] if delete else ["edit", "edit"])

@@ -24,6 +24,10 @@
 .routes svg+.place {margin-top:0}
 .approval header {height:84px}
 .approval header .search {min-width:145px}
+.approval .draft {flex-shrink:0;font-size:13px;color:var(--sub);text-align:right;line-height:1.55}
+.approval .draft.saved {color:var(--deep)}
+.approval .draft.error {color:var(--danger)}
+.approval .draft span {display:block;color:#98501e}
 .approval .intro {overflow-wrap:anywhere;display:flex;align-items:center;gap:8px;line-height:1.5}
 .approval .intro[data-status=applied] {color:var(--deep)}
 .approval .tools span {min-width:0}
@@ -34,6 +38,10 @@
   overflow-wrap:anywhere;border-radius:8px}
 .intent[data-video]:hover {background:#f6f9fa}
 .intent.picked,.intent.picked:hover {background:#ecf8f5;border-color:#d7ece8}
+.approval .intent.stale {color:var(--sub);background:#f8f9fa}
+.approval .intent.stale .cover {opacity:.6}
+.approval .intent .stale-reason {font-size:14px;line-height:1.5;font-weight:500;color:#90461b;margin:3px 0}
+.approval .intent .outcome.stale {color:#90461b}
 .approval .intent .filler {align-self:stretch;height:auto;flex:0 0 24px}
 .approval .intent .check {height:68px;touch-action:none}
 .approval .intent .cover {width:clamp(96px,11vw,128px);margin:0 2px 0 0}

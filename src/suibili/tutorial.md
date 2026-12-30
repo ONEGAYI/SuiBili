@@ -94,7 +94,7 @@ suibili note $url --duration-ms 180000 `
   --point "134000=观察远山边缘｜远处线条变淡，近处松枝清晰。"
 ```
 
-**不要先导出空白草稿再指望第二次覆盖**。同一账号分区、BV、P、CID 和时间区间已有笔记时，`created=false` 表示复用原件。预览应当用 `bili_media`，等解读齐了再交给 `bili_note`。
+**同一段视频想再做一版**？给 `bili_note` 加 `new_version=true`，或在 `suibili note` 后加 `--new-version`。默认不覆盖已有笔记。`revision` 是版本号，从 1 开始。`created=false` 表示返回原件，本次新输入没有写入，请看 `message`；要预览画面可先用 `bili_media`。
 
 ### 4. 交付前检验
 
@@ -171,13 +171,14 @@ uv run --frozen pytest -q
 
 Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili desk shortcuts` 创建开始菜单。界面不依赖代码仓库或 Agent 客户端。先用 `suibili desk sample` 体验模拟收藏，不需要登录。
 
-本人登录后，`suibili desk preview` 可查看真实收藏。仅在用户要求时读取个人列表。查看收藏夹只需 `favorites` 权限；允许 AI 提交整理建议时，再授予 `favorite_proposals`。
+本人登录后，`suibili desk preview` 先列目录，点开某个夹才读取其中的视频。仅在用户要求时读取个人列表。查看收藏夹只需 `favorites` 权限；允许 AI 提交整理建议时，再授予 `favorite_proposals`。
 
 调用 `bili_list(source="favorites")` 即可查看每个收藏夹的 `media_id`、`title`、`media_count` 和 `visibility`。`public` 表示公开，`private` 表示私密，`null` 表示无法判断。指定 `target=media_id` 时返回夹内视频，不含收藏夹的可见性。续页时原样传回 `next_cursor`。
 
 - 用一次 `bili_fav_propose(changes=[...])` 提交整张清单，视频和收藏夹操作可以混合。视频项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove / cleanup 只需 source。夹号为 media_id。不要按读取页数拆开投递。
-- 只有 `invalid_candidate=true` 的视频才可提议 cleanup。同一视频在多个夹中失效时，分别列出来源夹。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
-- 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)`，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
+- 只有 `invalid_candidate=true` 的视频才可提议 cleanup。同一视频在多个夹中失效时，分别列出来源夹。不要仅凭标题或读取失败推断失效。
+- 关窗不会丢掉草稿。同一账号可保留多份，没有核对倒计时。用 `bili_fav_status(plan_id=...)` 按编号回查。
+- 提交后自动打开本机审批台，不用输入命令。若用户需要重开，由 Agent 调用 `bili_fav_open(plan_id=原单的id)` 重开原单，恢复仍匹配的勾选，不要重发。返回 `window=requested` 表示已请求打开，`unavailable` 表示窗口启动失败，原单仍在，可先检查 `suibili desk check`。只有明确要求仅入队时才传 `open_review=false`。
 - 左侧可任选操作或目标收藏夹，切换标签页时保留勾选。Ctrl+A、拖选和反选只改变当前列表。点「已勾选」查看所有选择。点「确认执行」后，系统窗口为所有标签页的勾选项请求一次写入许可。取消可继续改选，关窗不会批准。开始菜单「04 真实提案核对（禁写）」仍只供查看和拒绝。
 - 移动直接调用 B 站原生移动接口。回读时只有目标夹已有、原夹已无才算移动成功。两边都有会显示「仅完成复制」（copied）。若结果是 partial 或 uncertain，请先核对两边的收藏，不要重复提交。移除不保证能恢复。
 
@@ -195,7 +196,7 @@ Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili de
 - 改名会保留原简介、封面和公开性，名称最长 20 个字符。
 - 空夹和非空夹都可提议删除。点「查看内容」按标题、UP 主、BV 号搜索和翻页。筛选只影响查看，删除范围是整个夹。若同时勾选了移出该夹的视频，先移出，再删除夹及其中剩余的收藏关系。作品本身和其他夹中的收藏不会删除，审批台无法撤销删夹。
 
-执行前会核对夹号、名称、公开性、数量以及待删夹内的资源编号。内容变化时重新核对，不按旧范围执行。提交后不要同时在别处编辑这些夹。遇到限流且窗口提示尚未写入，稍后点「重新核对」继续原单；不延长 10 分钟有效期。
+已经移走、已在目标夹等过时建议会单独标出，不影响核对其他独立项目。执行前会核对当前收藏关系和失效标记，删除整夹还会比对夹内资源编号。不要同时在别处编辑这些夹。遇到限流且窗口明确提示未写入时，稍后点「重新核对」继续原单，仍需本人确认。若已发出写入请求，先查结果，不要自动重试。
 
 ## account · 从观看位置接着读
 
@@ -226,7 +227,9 @@ $folders.items | Format-Table title,media_id,visibility,media_count
 suibili list favorites --target 123456
 ```
 
-个人列表必须登录。内容请求默认匿名，按需使用 `--account`。列表游标绑定当前会话和来源；保持页大小和目标不变，切换账号或票据轮换后从第一页开始。CLI 按需检查续期，MCP 不负责登录、刷新或注销。`suibili logout` 删除本机登录态，不撤销其他设备的会话，也不删除已存文件。
+个人列表必须登录。`--limit` 是这次要读的条数，例如 `suibili list favorites --target 123456 --limit 75` 会自动翻页。原样传回 `next_cursor` 能接着读，可以调整条数。遇到 `partial_error=RATE_LIMITED` 时，保留这次已读的 `items`，等限流解除后再接着读，不要马上重试。
+
+列表游标绑定当前会话、来源和目标；切换账号或票据轮换后从第一页开始。内容请求默认匿名，按需使用 `--account`。CLI 按需检查续期，MCP 不负责登录、刷新或注销。`suibili logout` 删除本机登录态，不撤销其他设备的会话，也不删除已存文件。
 
 ## reading · 翻字幕、找视频和看讨论
 
@@ -244,7 +247,7 @@ suibili danmaku $url --at-ms 30000
 
 支持 BV 号、av 号、HTTPS 视频链接、b23.tv 短链。多分 P 请用带 `?p=` 的原链接。`video` 返回标题、分集、CID 和时长。`read` 默认返回概览、等距字幕样本以及可用的章节和平台摘要。连续阅读用 `--mode page`，可用 `--lang` 指定轨道。`--window-ms` 是中心点前后各自的毫秒数。热评用 `--sort hot`，首屏置顶在 `pinned`。
 
-有 `next_cursor` 就沿用条件并传 `--cursor`，没有则已读完。原片字幕内查词用 `read --query`；在站内找视频用 `search`；在本机多份笔记里跨句定位用 `find`。
+有 `next_cursor` 就沿用条件并传 `--cursor`，没有则已读完。同一 MCP 会话连续翻字幕或弹幕时，会短时复用已读内容。原片字幕内查词用 `read --query`；在站内找视频用 `search`；在本机多份笔记里跨句定位用 `find`。
 
 | subtitle_status | 如何处理 |
 | --- | --- |
@@ -257,8 +260,8 @@ suibili danmaku $url --at-ms 30000
 
 可以直接问助手：「帮我搜几期天文入门课，先看封面，找出有星图的那一期。」搜索只返回链接；需要看图时，再按 BV 号取封面，不必下载视频。
 
-1. 用 `bili_search(query="天文入门", limit=9)` 获取候选。搜索、热门、UP 主投稿、`bili_video` 以及 `bili_list` 的视频条目默认带 `cover_url`，无可用静态封面时为 `null`。CLI 的相应命令也有此字段。个人列表仍需对应授权；`include_cover=true` 可额外取静态封面键。
-2. 用 `bili_covers(bvids=["BV0123456789", "BVabcdefghij"])`（示意 BV 号）查看 1–9 张封面，需要 `media` 权限。多张时按输入顺序从 1 编号，拼图从左到右、从上到下。按 `items` 中的 `index` 和 `bvid` 对照；`status` 不是 `ok` 时不参考该格，后续编号不变。
+1. 用 `bili_search(query="天文入门")` 获取候选。搜索、热门、UP 主投稿、`bili_video` 以及 `bili_list` 的视频条目默认带 `cover_url`，无可用静态封面时为 `null`。CLI 的相应命令也有此字段。个人列表仍需对应授权；`include_cover=true` 可额外取静态封面键。
+2. 一次把所有候选的 BV 号传给 `bili_covers(bvids=[...])`，需要 `media` 权限。多张时按输入顺序从 1 编号，每张拼图最多 9 格。例如 10 张可用封面会返回两张图，第二张从 10 接着编号。用 `items` 的 `index` 和 `bvid` 对照；`status` 不是 `ok` 时不参考该格，后续编号不变。超过 9 项时，`sheets` 按图片返回顺序标明首尾编号；整张图都无可用封面时略过该图。
 3. 只传一个 BV 号可看一张更清晰的封面。工具通过 MCP 图片内容直接返回 JPEG；宿主不支持图片时可参考文字里的链接。如果整组都无法取图，只返回文字和状态。
 
 封面按整条视频提供，不是某一分 P 的截图。封面文字是第三方资料；判断正片内容请结合字幕或 `bili_media` 取帧。
@@ -291,17 +294,23 @@ suibili media $url --mode clip --start-ms 12000 --duration-ms 8000
 ```powershell
 $url = Read-Host "粘贴视频链接"
 $lib = Join-Path $HOME "SuiBili-Notes"
-suibili note $url --library $lib --frames --count 8
-suibili find "空气透视" --library $lib
+suibili note $url --library $lib --duration-ms 180000 --frames --count 8
+# 保留原有笔记，再保存一版
+suibili note $url --library $lib --duration-ms 180000 --new-version --lead "从色彩和景深理解空气透视"
+$hits = suibili find "空气透视" --library $lib --limit 10 | ConvertFrom-Json
+$hits.items
+if ($hits.has_more) {
+    suibili find "空气透视" --library $lib --cursor $hits.next_cursor
+}
 suibili reindex --library $lib
 ```
 
 只要文字就不传 `--frames`。纯文字默认读到片尾；有图或申请转写回退时从起点起默认且最多 10 分钟。长视频用 `--start-ms`、`--duration-ms` 按章节分段，每段用原片绝对时间。图文解读选好时刻后用 `--at-ms`，不要与 `--frames` 或 `--count` 混用；`--lead` 限 1024 字符，`--point` 可传 50 条，短标题限 32 字符。
 
-三个命令要选同一目录、同一分区。默认在 SuiBili 数据目录的 `notes` 下；`--library` 是 CLI 专用的绝对目录，不要把共享磁盘根或外部笔记库当作临时目录。使用账号时三条命令都加 `--account`。匿名检索不能代替账号检索。
+保存、查找和重建索引要用同一目录、同一分区。默认在 SuiBili 数据目录的 `notes` 下；`--library` 是 CLI 专用的绝对目录，不要把共享磁盘根或外部笔记库当作临时目录。使用账号时都加 `--account`。匿名检索不能代替账号检索。
 
 - 阅读和分享：将 `note.md` 和 `images/` 一起复制。点击时间或图片跳回原分 P；链接按秒向下取整，标签保留毫秒。笔记、原图和索引是可读本地文件，分享前检查内容。
-- 查找：`find` 在所选分区离线检索，支持单字、双字、跨相邻字幕的短语，统一宽窄、大小写并忽略空白；不是同义词搜索。查询 1–128 字符，`--limit` 为 1–50。字幕、OCR、批注、标题和手写内容分开返回。结果时间是命中字幕的起点、截图或批注的时刻；无锚点的文字回到片段起点。
+- 查找：`find` 在所选分区离线检索，支持单字、双字、跨相邻字幕的短语，统一宽窄、大小写并忽略空白；不是同义词搜索。查询 1–128 字符，`--limit` 指定本次条数，默认 10。MCP 使用 `bili_find(query=…, cursor=…)` 接着查；`has_more` 为真时传上次的 `next_cursor`。更换查询、切换分区或索引更新后从头查。字幕、OCR、批注、标题和手写内容分开返回。结果时间是命中字幕的起点、截图或批注的时刻；无锚点的文字回到片段起点。
 - 手改：保留原始时间链接，在对应句末追加文字后运行 `reindex`。恢复时保留整个原名目录，包括 `source.json`；索引可重建。只识别 SuiBili 导出格式，不扫描外部 Markdown 库。
 - 恢复：`indexed=false` 表示笔记已保存，但索引写入失败。先检查 `index_error`，不要重下视频。重建失败时保留旧索引。账号退出或已知过期时，先重新登录，再查对应分区。
 

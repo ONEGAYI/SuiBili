@@ -30,17 +30,23 @@ class CoverLinks:
 
     def __init__(self):
         self._recent: OrderedDict[str, tuple[float, str]] = OrderedDict()
+        self._capacity = 128
 
     def remember(self, result: dict) -> dict:
-        for item in result.get("items", [result]):
+        items = result.get("items", [result])
+        # Retain one complete list for the next covers call, even when the
+        # MCP reader joined more than 128 rows. Shrink on the next list.
+        if "items" in result:
+            self._capacity = max(128, len(items))
+        for item in items:
             bv = item.get("bvid")
             if not bv or "cover_url" not in item:
                 continue
             self._recent.pop(bv, None)
             if item["cover_url"]:
                 self._recent[bv] = (monotonic(), item["cover_url"])
-                if len(self._recent) > 128:
-                    self._recent.popitem(last=False)
+        while len(self._recent) > self._capacity:
+            self._recent.popitem(last=False)
         return result
 
     def get(self, bv: str) -> str | None:

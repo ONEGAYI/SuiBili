@@ -6,7 +6,7 @@ export type FolderAction = {
   action:'rename_folder'|'delete_folder'
   source:{id:string;name:string;visibility:string}
   newTitle:string|null
-  count:number
+  count:number|null
   invalidCount:number
   unlistedCount:number
   reason:string
@@ -22,7 +22,7 @@ export interface FolderReader extends CoverReader {
 
 export function FolderSummary({rows,scope}: {rows:FolderAction[];scope:string}) {
   const deleting=rows[0].action==='delete_folder'
-  const total=rows.reduce((n,r)=>n+r.count,0)
+  const total=rows.reduce((n,r)=>n+(r.count??0),0)
   const invalid=rows.reduce((n,r)=>n+r.invalidCount,0)
   const Icon=deleting?FolderX:FolderPen
   return <section className="folder-summary">
@@ -34,7 +34,7 @@ export function FolderSummary({rows,scope}: {rows:FolderAction[];scope:string}) 
   </section>
 }
 
-export function FolderIntent({row,index,show}: {row:FolderAction;index:number;show:()=>void}) {
+export function FolderIntent({row,index,stale,show}: {row:FolderAction;index:number;stale:string;show:()=>void}) {
   const deleting=row.action==='delete_folder'
   const Icon=deleting?FolderX:FolderPen
   return <>
@@ -47,13 +47,14 @@ export function FolderIntent({row,index,show}: {row:FolderAction;index:number;sh
       </div>
       <div className="meta">
         <span>{row.source.visibility==='私密' && <LockKeyhole size={12}/>}{row.source.visibility} · {row.source.id}</span>
-        <span>{row.count} 条收藏</span>
+        {row.count!==null && <span>{row.count} 条收藏</span>}
         {!!row.invalidCount && <span className="invalid-mark">含 {row.invalidCount} 条失效</span>}
         {!!row.unlistedCount && <span className="invalid-mark">{row.unlistedCount} 条仅有编号</span>}
       </div>
-      <div className="why"><bdi>{row.reason}</bdi></div>
+      {stale && <div className="stale-reason">{stale}</div>}
+      <div className="why">{stale&&'原理由：'}<bdi>{row.reason}</bdi></div>
     </div>
-    {deleting && (row.count?
+    {deleting && row.count!==null && (row.count?
       <button id={'contents-'+index} className="show-members" onClick={show}>查看内容<ChevronRight size={15}/></button>:
       <span className="muted empty-folder">空收藏夹</span>)}
   </>

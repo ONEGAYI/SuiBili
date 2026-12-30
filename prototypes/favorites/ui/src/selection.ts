@@ -23,6 +23,15 @@ export function paint(base: Set<string>, visible: string[], anchor: string, end:
 
 export interface RowBounds { id: string; top: number; bottom: number }
 
+// Disabled rows leave gaps. Paint only as far as the last enabled row
+// actually crossed, even when reversing direction or scrolling.
+export function paintTarget(rows: RowBounds[], startY: number, y: number) {
+  const i = rows.findIndex(row => y < row.bottom)
+  if (i < 0) return rows.at(-1)!.id
+  if (y > startY && i > 0 && y < rows[i].top) return rows[i - 1].id
+  return rows[i].id
+}
+
 export function intersect(rows: RowBounds[], a: number, b: number) {
   return rows.filter(row => row.bottom > Math.min(a,b) && row.top < Math.max(a,b))
     .map(row => row.id)

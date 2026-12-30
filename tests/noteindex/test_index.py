@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 from suibili.contracts import SuiError
-from suibili.notes import Cue, Document, Frame, Note, Point
+from suibili.notes import Cue, Document, Frame, Note, Point, index
 from suibili.notes.index import rebuild, search, update
 
 
@@ -126,6 +126,93 @@ def test_multiple_cue_anchors_take_precedence_over_generated_title(tmp_path):
     assert [x["at_ms"] for x in search(tmp_path, "中文", limit=2)] == [12123, 14500]
 
 
+def test_page_can_resume_inside_one_subtitle_run_without_losing_other_sources(tmp_path):
+    # All 63 adjacent cues share a single indexed passage, not 63 SQL rows.
+    times = list(range(12000, 18300, 100))
+    cues = [Cue(start_ms=t, end_ms=t + 100, text="检索") for t in times]
+    note = sample().note.model_copy(update={"cues": cues})
+    rebuild(tmp_path, [sample(page=3), Document(note=note, markdown="")])
+
+    first = index.search_page(tmp_path, "检索", limit=3)
+    second = index.search_page(tmp_path, "检索", cursor=first["next_cursor"], limit=54)
+    last = index.search_page(tmp_path, "检索", cursor=second["next_cursor"], limit=15)
+    assert [len(p["items"]) for p in (first, second, last)] == [3, 54, 15]
+    assert first["has_more"] is second["has_more"] is True
+    assert last["has_more"] is False and last["next_cursor"] is None
+    hits = first["items"] + second["items"] + last["items"]
+    assert [(h["page"], h["source"], h["at_ms"]) for h in hits] == [
+        (2, "subtitle", 12000),
+        (3, "subtitle", 14920),
+        (2, "ocr", 21800),
+        (3, "ocr", 21800),
+        (2, "point", 25000),
+        (3, "point", 25000),
+        *((2, "subtitle", t) for t in times[1:]),
+        (2, "title", 11234),
+        (3, "title", 11234),
+        (2, "note", 11234),
+        (3, "note", 11234),
+    ]
+    assert hits[:10] == search(tmp_path, "检索")
+    assert search(tmp_path, "检索", limit=51) == hits[:51]
+    assert index.search_page(tmp_path, "检索", limit=100)["items"] == hits
+    assert index.search_page(tmp_path, "无此词") == {
+        "items": [],
+        "has_more": False,
+        "next_cursor": None,
+    }
+
+
+def test_cursor_is_bound_to_query_partition_position_and_index_generation(tmp_path):
+    root = tmp_path / "account-private"
+    other = tmp_path / "public"
+    for folder in (root, other):
+        folder.mkdir()
+        rebuild(folder, [sample()])
+
+    cursor = index.search_page(root, "检索", limit=1)["next_cursor"]
+    assert cursor and not any(word in cursor for word in ("检索", str(root), root.name))
+    assert (
+        index.search_page(root, "检索", limit=2, cursor=cursor)["items"]
+        == search(root, "检索")[1:3]
+    )
+    for folder, query, supplied in [
+        (root, "中文", cursor),
+        (other, "检索", cursor),
+        (root, "检索", cursor[:-1] + ("1" if cursor[-1] == "0" else "0")),
+        (root, "检索", ""),
+        (root, "检索", False),
+        (root, "检索", "9" * 5000),
+    ]:
+        with pytest.raises(SuiError, match="^INVALID_CURSOR$"):
+            index.search_page(folder, query, cursor=supplied)
+
+    update(root, sample(page=1))
+    with pytest.raises(SuiError, match="^INVALID_CURSOR$"):
+        index.search_page(root, "检索", cursor=cursor)
+    cursor = index.search_page(root, "检索", limit=1)["next_cursor"]
+    rebuild(root, [sample(page=1), sample()])
+    with pytest.raises(SuiError, match="^INVALID_CURSOR$"):
+        index.search_page(root, "检索", cursor=cursor)
+
+
+def test_rebuild_during_open_cannot_shift_a_continuation_to_different_hits(tmp_path, monkeypatch):
+    rebuild(tmp_path, [sample()])
+    cursor = index.search_page(tmp_path, "检索", limit=1)["next_cursor"]
+    connect = sqlite3.connect
+
+    def replace_before_open(*args, **kwargs):
+        # A second process publishes a new index after the reader's file safety
+        # checks, before SQLite opens its snapshot. The first hit would repeat.
+        monkeypatch.setattr(sqlite3, "connect", connect)
+        rebuild(tmp_path, [sample(page=1), sample()])
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", replace_before_open)
+    with pytest.raises(SuiError, match="^INVALID_CURSOR$"):
+        index.search_page(tmp_path, "检索", cursor=cursor)
+
+
 def test_reformatting_trailing_spaces_does_not_duplicate_generated_markdown(tmp_path):
     doc = sample()
     update(tmp_path, sample(md=doc.markdown.replace("\n", "  \r\n")))
@@ -169,7 +256,17 @@ def test_untrusted_or_absent_anchor_never_changes_note_jump(tmp_path, prefix):
 
 
 @pytest.mark.parametrize(
-    "q,limit", [("", 1), ("   ", 1), ("x" * 129, 1), ("a", False), ("a", 51), ("a", 0), ("x\0y", 1)]
+    "q,limit",
+    [
+        ("", 1),
+        ("   ", 1),
+        ("x" * 129, 1),
+        ("a", False),
+        ("a", 1.0),
+        ("a", -1),
+        ("a", 0),
+        ("x\0y", 1),
+    ],
 )
 def test_invalid_search_is_rejected_before_io(tmp_path, q, limit):
     with pytest.raises(SuiError, match="INVALID_REQUEST"):

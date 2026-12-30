@@ -79,6 +79,8 @@ async def test_text_only_boundaries_idempotent_hand_edits_and_offline_rebuild(co
     path.write_text(original, "utf-8")
     again = await app.note("av123?p=2", lead="不许覆盖", **options)
     assert not again["created"] and again["path"] == str(path)
+    assert "本次新输入未保存" in again["message"]
+    assert "--new-version" in again["message"] and "new_version=true" in again["message"]
     assert path.read_text("utf-8") == original
     api.subtitle.assert_awaited_once()
     monkeypatch.setattr(app, "Network", Mock(side_effect=AssertionError("offline")))
@@ -89,6 +91,113 @@ async def test_text_only_boundaries_idempotent_hand_edits_and_offline_rebuild(co
     assert hit["at_ms"] == 12999 and hit["url"].endswith("/?p=2&t=12")
     assert not (await app.find("边界以外", library=root))["items"]
     assert "关键词" not in str(diagnostics.recent(app.home()))
+
+
+async def test_same_window_versions_keep_old_edits_and_searchable_identities(context):
+    from suibili.notes import Point, index, service, store
+
+    api, library = context
+    root = Path(library) / "account-test"
+    verify = AsyncMock()
+
+    async def export(lead, **kwargs):
+        return await service.export(
+            root,
+            api,
+            "av123?p=2",
+            start_ms=0,
+            duration_ms=16000,
+            count=0,
+            marks=None,
+            lead=lead,
+            points=[Point(at_ms=12999, text=f"批注：{lead}")],
+            config=None,
+            verify=verify,
+            **kwargs,
+        )
+
+    original = await export("初稿")
+    path = Path(original["path"])
+    assert path.parent.name == "BV1234567890-p2-345-0-16000"
+    # Existing exports predate the revision field. A retry must not rewrite their source.
+    source = path.with_name("source.json")
+    legacy = json.loads(source.read_bytes())
+    legacy.pop("revision", None)
+    source.write_text(json.dumps(legacy), encoding="utf-8")
+    edited = path.read_text("utf-8") + "\n手改保留\n"
+    path.write_text(edited, encoding="utf-8")
+    retry = await export("未采纳")
+    assert not retry["created"] and retry["path"] == str(path)
+    second = await export("修订", new_version=True)
+    third = await export("补图", new_version=True)
+    assert original["revision"] == retry["revision"] == 1
+    assert second["revision"] == 2 and third["revision"] == 3
+    keys = [path.parent.name + suffix for suffix in ("", "-v2", "-v3")]
+    for result, key, lead in zip((second, third), keys[1:], ("修订", "补图"), strict=True):
+        assert result["created"] and result["indexed"]
+        assert Path(result["path"]) == root / key / "note.md"
+        doc = store.load(root, key)
+        assert doc.note.lead == lead and f"批注：{lead}" in doc.markdown
+        assert doc.note.key == key and doc.note.version == 1
+    assert path.read_text("utf-8") == edited and json.loads(source.read_bytes()) == legacy
+    assert api.subtitle.await_count == 3 and verify.await_count == 4
+    assert [h["key"] for h in index.search(root, "关键词")] == keys
+    assert service.rebuild(root) == {"notes": 3}
+    assert list(doc.note.key for doc in store.documents(root)) == keys
+    assert not index.search(root, "未采纳")
+    assert index.search(root, "手改保留")[0]["key"] == keys[0]
+    hits = index.search(root, "批注")
+    assert [h["key"] for h in hits] == keys
+    assert all(h["at_ms"] == 12999 and h["url"].endswith("/?p=2&t=12") for h in hits)
+
+
+async def test_a_migrated_numbered_note_alone_still_occupies_its_window(context):
+    from suibili.notes import Document, store
+
+    api, library = context
+    root = Path(library) / "public"
+    moved = Note(
+        bvid="BV1234567890",
+        page=2,
+        cid=345,
+        title="课件",
+        start_ms=0,
+        end_ms=60000,
+        revision=12,
+    )
+    assert store.save(root, Document(note=moved, markdown="迁入后手改"), {})
+    kept = await app.note("av123?p=2", library=library, lead="不接受")
+    assert not kept["created"] and kept["revision"] == 12
+    assert kept["path"] == str(root / moved.key / "note.md")
+    api.subtitle.assert_not_awaited()
+    new = await app.note("av123?p=2", library=library, new_version=True)
+    assert new["created"] and new["revision"] == 13
+    assert Path(new["path"]).parent.name.endswith("-v13")
+    assert (await app.find("迁入后手改", library=library))["items"][0]["key"] == moved.key
+    assert (await app.reindex(library=library)) == {"notes": 2}
+
+
+async def test_version_opt_in_requires_a_boolean_before_fetch_or_creating_a_partition(context):
+    from suibili.notes import service
+
+    api, library = context
+    with pytest.raises(SuiError, match="^INVALID_REQUEST$"):
+        await service.export(
+            Path(library),
+            api,
+            "av123",
+            start_ms=0,
+            duration_ms=None,
+            count=0,
+            marks=None,
+            lead="",
+            points=[],
+            config=None,
+            verify=AsyncMock(),
+            new_version="false",
+        )
+    api.detail.assert_not_awaited()
+    assert not Path(library).exists()
 
 
 async def test_mcp_access_before_login_fetch_or_lookup(context, monkeypatch):
@@ -126,6 +235,7 @@ async def test_invalid_parameters_never_read_account(context, monkeypatch):
         {"count": 30, "frames": True},
         {"frames": True, "duration_ms": 600001},
         {"timestamps_ms": [2, 2]},
+        {"new_version": 1},
         {"duration_ms": 0},
         {"library": "relative"},
     ]:
@@ -168,6 +278,25 @@ async def test_explicit_frames_use_real_ocr_rows_without_duplicate_media(context
     assert fetch.await_count == 1 and not fetch.await_args.kwargs["audio"]
     assert not fetch.await_args.args[2].exists()
     assert not (app.home() / "media").exists()
+
+    # A changed screenshot selection does not imply consent to another download.
+    retry = await app.note("av123", library=root, timestamps_ms=[14000])
+    assert not retry["created"] and retry["path"] == str(path)
+    assert fetch.await_count == 1
+    newer = await app.note("av123", library=root, timestamps_ms=[14000], new_version=True)
+    newer_path = Path(newer["path"])
+    assert newer["created"] and newer["indexed"] and newer["revision"] == 2
+    assert fetch.await_count == 2
+    assert [p.name for p in (path.parent / "images").iterdir()] == ["13000.jpg"]
+    assert [p.name for p in (newer_path.parent / "images").iterdir()] == ["14000.jpg"]
+    assert (await app.reindex(library=root)) == {"notes": 2}
+    first = await app.find("课件正文", library=root, limit=1)
+    last = await app.find("课件正文", library=root, cursor=first["next_cursor"])
+    assert first["has_more"] and not last["has_more"]
+    assert [(h["key"], h["at_ms"]) for h in first["items"] + last["items"]] == [
+        (path.parent.name, 13000),
+        (newer_path.parent.name, 14000),
+    ]
 
 
 async def test_switch_during_capture_never_publishes(context, monkeypatch):

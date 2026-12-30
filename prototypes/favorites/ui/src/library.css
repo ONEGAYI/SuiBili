@@ -4,8 +4,20 @@
 .shelf header .search {flex-shrink:0}
 .shelf .nav-item {gap:9px;padding-inline:9px}
 .shelf .nav-item span {min-width:0;flex:1;text-align:left}
+.shelf .nav-item .privacy {width:13px;height:13px}
 .shelf .offline {white-space:nowrap}
 .shelf h3 {margin-top:14px}
+.directory-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:12px;padding:3px 2px 16px}
+.folder-card {min-width:0;padding:17px 14px;gap:13px;text-align:left;border:1px solid var(--line);border-radius:11px}
+.folder-card:hover {background:#f4fbf9;border-color:#addfd3}
+.folder-card>svg {flex-shrink:0}
+.folder-card>.lucide {color:var(--muted)}
+.folder-info {flex:1;min-width:0;display:grid;gap:5px}
+.folder-info strong {font-size:15px;font-weight:600}
+.shelf .read-status {display:grid;min-width:0;gap:2px}
+.shelf .range {white-space:nowrap}
+.shelf #resume {background:#dbf1ec;color:var(--deep);font-weight:600}
+.shelf #resume:hover {background:#caeae2}
 .shelf .scope-hint {color:var(--muted);padding-right:7px}
 .shelf .description {flex:1;min-width:0;max-width:none}
 .shelf .title {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.42;overflow-wrap:anywhere}
@@ -27,4 +39,5 @@
   .shelf .target {width:90px}
   .shelf .filler {flex-basis:18px}
   .shelf .scope-hint {display:none}
+  .shelf .nav-item {gap:6px}
 }

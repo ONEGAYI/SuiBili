@@ -15,7 +15,8 @@ from suibili.contracts import SuiError
 from . import Document, Note
 
 _KEY = re.compile(
-    r"BV[A-Za-z0-9]{10}-p[1-9][0-9]{0,6}-[1-9][0-9]{0,18}-[0-9]{1,12}-[1-9][0-9]{0,12}"
+    r"(?P<base>BV[A-Za-z0-9]{10}-p[1-9][0-9]{0,6}-[1-9][0-9]{0,18}-[0-9]{1,12}-[1-9][0-9]{0,12})"
+    r"(?:-v(?P<revision>[2-9]|[1-9][0-9]{1,8}))?"
 )
 _MAX_FILE = 16 * 1024 * 1024
 
@@ -105,6 +106,22 @@ def _jpeg(path: Path) -> bytes:
         return raw
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         raise SuiError("NOTE_INVALID") from None
+
+
+def key_revision(key: str) -> int:
+    match = _KEY.fullmatch(key)
+    if not match:
+        raise ValueError("invalid note key")
+    return int(match["revision"] or 1)
+
+
+def revisions(root: Path, base: str) -> Iterator[int]:
+    """Discover editions on disk, including notes moved without the index or first edition."""
+    _local(root)
+    _directories(root)
+    for path in root.iterdir():
+        if (match := _KEY.fullmatch(path.name)) and match["base"] == base:
+            yield int(match["revision"] or 1)
 
 
 def load(root: Path, key: str) -> Document:

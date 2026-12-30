@@ -48,9 +48,35 @@ def require(condition):
         raise SuiError("INVALID_REQUEST")
 
 
+@dataclass(frozen=True)
+class Stale:
+    """A specific inapplicable proposal, never a catch-all for failed network reads."""
+
+    change: BaseModel
+    message: str
+    original: object | None = None
+
+    def display(self):
+        if self.original is not None:
+            return dict(self.original.display(), stale=self.message)
+
+        def place(fid):
+            if fid is not None:
+                return dict(id=str(fid), name=f"收藏夹 {fid}", visibility="未核实")
+
+        c = self.change
+        row = dict(action=c.action, source=place(c.source), reason=c.reason, stale=self.message)
+        if isinstance(c, FolderChange):
+            return dict(row, newTitle=c.new_title, count=None, invalidCount=0, unlistedCount=0)
+        return dict(
+            row, bvid=c.bvid, title=c.bvid, uploader="", target=place(c.target), invalid=None
+        )
+
+
 def folder_records(raw, mid, wanted):
     records = {}
-    for row in raw.get("list") or []:
+    require(isinstance(raw.get("list"), list))
+    for row in raw["list"]:
         require(isinstance(row, dict) and type(row.get("id")) is int)
         folder = row["id"]
         if folder not in wanted:
@@ -59,7 +85,6 @@ def folder_records(raw, mid, wanted):
         require(isinstance(row.get("title"), str) and row["title"].strip())
         require(folder_visibility(row.get("attr")) is not None)
         records[folder] = row
-    require(records.keys() == wanted)
     return records
 
 
@@ -72,6 +97,14 @@ async def parallel(keys, read, check, *, width=6):
         group = keys[start : start + width]
         values = await asyncio.gather(*(read(k) for k in group), return_exceptions=True)
         check()
+        for value in values:
+            if isinstance(value, SuiError) and value.code in {
+                "RATE_LIMITED",
+                "SESSION_EXPIRED",
+                "LOGIN_REQUIRED",
+                "ACCESS_DENIED",
+            }:
+                raise value
         for key, value in zip(group, values, strict=True):
             if isinstance(value, BaseException):
                 raise value
@@ -122,6 +155,19 @@ class CheckedFolder:
     folder: Folder
     members: tuple[Member, ...] = ()
 
+    def identity(self):
+        # Order, image links and durations do not change which resources get removed.
+        f = self.folder
+        return [
+            f.title,
+            f.attr,
+            f.count,
+            f.intro,
+            f.cover,
+            f.cover_type,
+            sorted(m.image_id for m in self.members),
+        ]
+
     def display(self):
         f = self.folder
         return dict(
@@ -152,17 +198,29 @@ async def _catalog(api, mid, changes, check, catalog=None):
     raw = catalog if catalog is not None else await api.get("folders", up_mid=mid)
     check()
     records = folder_records(raw, mid, {c.source for c in changes})
-    if any(c.new_title for c in changes):
-        taken = {
-            r["title"].strip().casefold() for r in raw["list"] if isinstance(r.get("title"), str)
-        }
-        require(not any(c.new_title.casefold() in taken for c in changes if c.new_title))
-    return {fid: _folder(row) for fid, row in records.items()}
+    taken = {r["title"].strip().casefold() for r in raw["list"] if isinstance(r.get("title"), str)}
+    result = {}
+    for c in changes:
+        row = records.get(c.source)
+        if row is None:
+            value = Stale(c, "未找到这个收藏夹")
+        elif not row["attr"] & 2 or row.get("is_kid_playlist"):
+            value = Stale(c, "默认收藏夹或宝贝片单不能这样修改")
+        elif c.new_title and c.new_title.casefold() in taken:
+            message = "已是这个名称" if c.new_title == row["title"] else "新名称已被占用"
+            value = Stale(c, message, CheckedFolder(c, _folder(row)))
+        else:
+            value = _folder(row)
+        result[c.source] = value
+    return result
 
 
 async def _detail(api, mid, fid):
     info = await api.get("folder_info", media_id=fid)
-    folder = _folder(folder_records({"list": [info]}, mid, {fid})[fid])
+    row = folder_records({"list": [info]}, mid, {fid}).get(fid)
+    if not row or not row["attr"] & 2 or row.get("is_kid_playlist"):
+        return None
+    folder = _folder(row)
     # The edit form replaces all four fields. Never invent defaults for missing metadata.
     require(isinstance(info.get("intro"), str) and isinstance(info.get("cover"), str))
     return replace(
@@ -201,9 +259,11 @@ def _member(row):
 async def _index(api, fid, count):
     data = await api.get("favorite_ids", media_id=fid, platform="web")
     rows = data["medias"]
-    if rows is None and not count:
-        return {}
-    require(isinstance(rows, list) and len(rows) == count)
+    if rows is None:
+        return None if count else {}
+    require(isinstance(rows, list))
+    if len(rows) != count:
+        return None
     catalog = {_key(row): row for row in rows}
     require(len(catalog) == count)
     return catalog
@@ -216,11 +276,18 @@ async def snapshot(api, mid, changes, check, *, catalog=None, remember=None):
     async def load(c):
         details = await _detail(api, mid, c.source)
         f = folders[c.source]
-        require((details.title, details.attr, details.count) == (f.title, f.attr, f.count))
+        if not details or (details.title, details.attr, details.count) != (
+            f.title,
+            f.attr,
+            f.count,
+        ):
+            return Stale(c, "收藏夹资料已变化，请重新核对")
         return CheckedFolder(c, details)
 
-    renames = await parallel([c for c in changes if c.action == "rename_folder"], load, check)
-    deletions = [c.source for c in changes if c.action == "delete_folder"]
+    available = [c for c in changes if isinstance(folders[c.source], Folder)]
+    checked = {c: folders[c.source] for c in changes if isinstance(folders[c.source], Stale)}
+    checked.update(await parallel([c for c in available if c.new_title], load, check))
+    deletions = {c.source: c for c in available if c.action == "delete_folder"}
 
     # Schedule pages across all folders through one bounded reader.
     async def page(key):
@@ -230,8 +297,8 @@ async def snapshot(api, mid, changes, check, *, catalog=None, remember=None):
         if rows is None:
             rows = []
         require(isinstance(rows, list) and len(rows) <= 20)
-        if pn * 20 >= folders[fid].count:
-            require(data.get("has_more", False) is False)
+        if pn * 20 >= folders[fid].count and data.get("has_more", False) is not False:
+            return None
         members = tuple(_member(row) for row in rows)
         if remember:
             remember(fid, pn, rows)
@@ -245,48 +312,64 @@ async def snapshot(api, mid, changes, check, *, catalog=None, remember=None):
     )
     members = {fid: [] for fid in deletions}
     for (fid, _), rows in pages.items():
-        members[fid].extend(rows)
+        if rows is None:
+            checked[deletions[fid]] = Stale(deletions[fid], "夹内收藏已变化，无法核齐清单")
+        else:
+            members[fid].extend(rows)
     for fid, items in members.items():
+        c = deletions[fid]
+        if c in checked:
+            continue
         known = {m.key: m for m in items}
         count = folders[fid].count
-        require(len(items) == len(known) <= count)
+        require(len(items) == len(known))
+        if len(items) > count:
+            checked[c] = Stale(c, "夹内收藏已变化，无法核齐清单")
+            continue
         if len(items) < count:
             # The list sometimes omits unavailable items. Only actual resource IDs
             # can fill the gap; never guess what a directory counter stands for.
             check()
             catalog = await _index(api, fid, count)
-            require(known.keys() <= catalog.keys())
-            members[fid] = [known.get(k) or _member(raw) for k, raw in catalog.items()]
-    return tuple(
-        renames[c]
-        if c in renames
-        else CheckedFolder(c, folders[c.source], tuple(members[c.source]))
-        for c in changes
-    )
+            if catalog is None or not known.keys() <= catalog.keys():
+                checked[c] = Stale(c, "夹内收藏已变化，无法核齐清单")
+                continue
+            items = [known.get(k) or _member(raw) for k, raw in catalog.items()]
+        checked[c] = CheckedFolder(c, folders[fid], tuple(items))
+    return tuple(checked[c] for c in changes)
 
 
 async def verify_selection(api, mid, selection, check, *, catalog=None, known_members=None):
     """Confirm the selected scope, including same-sized replacements, just before writing."""
     current = await _catalog(api, mid, [i.change for i in selection], check, catalog)
+    stale = set()
     for item in selection:
         f = item.folder
-        require(current[item.change.source] == Folder(f.title, f.attr, f.count))
-    deletions = [item for item in selection if item.change.action == "delete_folder"]
+        if current[item.change.source] != Folder(f.title, f.attr, f.count):
+            stale.add(item.change.source)
+    deletions = [
+        item
+        for item in selection
+        if item.change.action == "delete_folder" and item.change.source not in stale
+    ]
     if deletions:
 
         async def index(fid):
             if known_members is not None and fid in known_members:
                 return known_members[fid]
-            return set(await _index(api, fid, current[fid].count))
+            rows = await _index(api, fid, current[fid].count)
+            return set(rows) if rows is not None else None
 
         indexes = await parallel([item.change.source for item in deletions], index, check)
         for item in deletions:
-            require(indexes[item.change.source] == {m.key for m in item.members})
+            if indexes[item.change.source] != {m.key for m in item.members}:
+                stale.add(item.change.source)
+    return stale
 
 
 async def verify_rename(api, mid, item):
     # An earlier operation may have taken time; read this form just in time.
-    require(await _detail(api, mid, item.change.source) == item.folder)
+    return await _detail(api, mid, item.change.source) == item.folder
 
 
 async def readback(api, mid, items):

@@ -111,9 +111,22 @@ def _source(base: Note, analysis: smart.Analysis) -> Document:
     return Document(note=note, markdown=markdown.render(note))
 
 
-def _publish(root: Path, doc: Document, images: dict[int, Path], *, existing: bool) -> dict:
+def _publish(
+    root: Path,
+    doc: Document,
+    images: dict[int, Path],
+    *,
+    existing: bool,
+    new_version: bool = False,
+) -> dict:
     with _write(root):
         diagnostics.stage("note_save")
+        if new_version:
+            # Allocate under the same lock as save: other exports may have finished
+            # while we fetched the subtitles and images.
+            revision = max(store.revisions(root, doc.note.key), default=0) + 1
+            note = doc.note.model_copy(update={"revision": revision})
+            doc = Document(note=note, markdown=doc.markdown)
         created = not existing and store.save(root, doc, images)
         if not created and not existing:
             # A competing writer won the race. Its on-disk note is authoritative.
@@ -127,11 +140,17 @@ def _publish(root: Path, doc: Document, images: dict[int, Path], *, existing: bo
             end_ms=n.end_ms,
             path=str(root / n.key / "note.md"),
             created=created,
+            revision=n.revision,
             frames=len(n.frames),
             cues=len(n.cues),
             source=n.source,
             indexed=True,
         )
+        if not created:
+            result["message"] = (
+                "已返回同一时间段的现有笔记，本次新输入未保存。"
+                "要另存一版，请用 --new-version（MCP：new_version=true）。"
+            )
         diagnostics.stage("note_index")
         try:
             if store.check_file(root / "index.sqlite3") is None:
@@ -160,7 +179,10 @@ async def export(
     points: list[Point],
     config: asr.AsrConfig | None,
     verify: Callable[[], Awaitable[None]],
+    new_version: bool = False,
 ) -> dict:
+    if type(new_version) is not bool:
+        raise SuiError("INVALID_REQUEST")
     store.prepare(root)
     info = await api.detail(url)
     if (count or config is not None) and duration_ms is None:
@@ -181,14 +203,10 @@ async def export(
             lead=lead,
             points=points,
         )
-        try:
-            (root / base.key).lstat()
-        except FileNotFoundError:
-            pass
-        else:
+        if not new_version and (revision := min(store.revisions(root, base.key), default=0)):
             await verify()
             try:
-                existing = store.load(root, base.key)
+                existing = store.load(root, base.model_copy(update={"revision": revision}).key)
             except SuiError as exc:
                 if exc.code == "NOTE_INVALID":
                     raise SuiError("NOTE_CONFLICT") from None
@@ -209,7 +227,7 @@ async def export(
             doc = _source(base, analysis)
             images = {f.at_ms: p for f, p in zip(doc.note.frames, analysis.paths, strict=True)}
             await verify()
-            result = _publish(root, doc, images, existing=False)
+            result = _publish(root, doc, images, existing=False, new_version=new_version)
             if result["created"]:
                 if "asr_provider" in analysis.data["signals"]:
                     result["asr_provider"] = analysis.data["signals"]["asr_provider"]

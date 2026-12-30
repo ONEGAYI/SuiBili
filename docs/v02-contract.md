@@ -17,17 +17,19 @@
 | list favorites | bili_list(source=favorites) | 收藏夹的 media_id、title、media_count 和 visibility（public 公开、private 私密、null 未知）；指定 target 时只返回夹内视频 |
 | read | bili_extract | 分 P 元数据、平台摘要、章节、分段字幕、语言与状态 |
 | search / uploads / popular | bili_search | 关键词视频、指定 UID 投稿、热门，返回标题、UP 主、链接、时长、播放量 |
-| video 及视频列表的 cover_url | bili_covers(bvids) | 0.8 起元数据提供规范化的 HTTPS 封面链接或 null。MCP 以 media 授权按需取 1–9 张，返回 JPEG 图片内容和编号对照 |
+| video 及视频列表的 cover_url | bili_covers(bvids) | 0.8 起元数据提供规范化的 HTTPS 封面链接或 null。MCP 以 media 授权按需取图，单张返回清晰 JPEG，多张每图最多 9 格，跨图沿用输入序号。超过 9 项时，sheets 列出实际返回各图的 first、last 编号；整图都不可用时只有逐项状态 |
 | comments | bili_comments | hot 或 latest，首屏置顶单列，正文与点赞等字段；不返回评论人账号 |
 | danmaku | bili_danmaku | 对应 CID 的时间点与弹幕正文；可按毫秒窗口过滤 |
 
 ## 分页与时间轴
 
-- 封面链接只接受 B 站静态图片域名下的稿件封面，不透传查询参数。每个 stdio 服务在内存中保留最多 128 个 BV 与封面链接的对应关系。自取得元数据起最多复用 5 分钟，查看图片不续期；新元数据明确无图时移除旧链接。缺少有效对应关系时按 BV 匿名读取视频信息。图片请求不携带账号，不接受任意 URL，不经过视频下载器，不将图片写入本地。
+- 封面链接只接受 B 站静态图片域名下的稿件封面，不透传查询参数。每个 stdio 服务的内存缓存默认容纳 128 个 BV 与封面链接的对应关系；更长的列表按整次返回条数扩容，下次收到列表重新调整。自取得元数据起最多复用 5 分钟，查看图片不续期；新元数据明确无图时移除旧链接。缺少有效对应关系时按 BV 匿名读取视频信息。图片请求不携带账号，不接受任意 URL，不经过视频下载器，不将图片写入本地。
 - 同一 MCP 实例按原游标连续翻收藏夹目录时，在内存中复用夹号、名称、数量和属性，最长 60 秒。每次先核对权限与当前会话；首页始终刷新。有提案权限时，夹内视频的展示信息可供本机审批台复用，范围、保留期与提案存储见[收藏审批台](../prototypes/favorites/README.md)。
 - 关键词搜索跳过课堂等非视频卡片。当前页没有视频但仍有 `next_cursor` 时可以继续翻页。
+- 个人列表的 `limit` 是本次需要的条数，自动翻页，续页可改条数。
 - 个人历史使用服务端实际返回的游标，不递增猜页。个人列表的外层游标绑定会话、来源和目标。续页需原样传递 `next_cursor`，条件变动、会话轮换或 INVALID_CURSOR 后重新从首页开始。无结果时返回空数组，不把权限或限流问题当作空列表。
 - 历史分 P 未知时不构造默认 P1 链接。历史进度、视频时长单位为秒；`progress_sec=-1` 表示已看完。跨调用核对 BV、CID 和页码，不能仅用 BV 作为分集标识。
 - 时间轴版本 `timeline_version=1`。字幕段和章节使用整数 `start_ms` / `end_ms`，弹幕用 `at_ms`。时间窗参数代表中心与单侧半径。字幕先筛选再分页，`overview` 是等距抽样，不等于完整文本；连续阅读用 `page`。使用时间窗或关键词时按连续页处理。
 - 字幕来源 `manual` 或 `platform_ai`；可选的平台摘要不可用时保留其他已取得信息。字幕状态 `available`、`none`、`login_required`、`forbidden`、`rate_limited`、`unavailable` 分离。只有在确认授权并确无字幕时，后续版本才可按 `when_no_subtitles` 策略考虑转写；0.2 不调用 ASR。
-- 站点限流时返回 RATE_LIMITED，停止相关请求，不自动换账号、代理或接口重试。
+- 同一 MCP 进程内，字幕和弹幕续页可复用已解析资料。每个分区保留最近 4 条连续阅读记录，5 分钟有效，翻页不续期。无游标时重新读取。两者不共用缓存，匿名与登录字幕分开，登录读取每次仍检查授权和会话。缓存只在内存中，不持久化。
+- 遇到限流立即停止，不换账号、代理或接口重试。个人列表已取得部分数据时，返回 `items`、`partial_error="RATE_LIMITED"` 和 `next_cursor`，诊断记录限流。尚未取得数据时仍返回 `error="RATE_LIMITED"`。
