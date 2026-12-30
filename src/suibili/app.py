@@ -7,7 +7,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, ParamSpec
 
-from . import __version__, asr, diagnostics, mcp_access
+from . import __version__, asr, covers, diagnostics, mcp_access
 from .auth import Session
 from .contracts import ReadingApi, SuiError
 from .cursors import PrivateCursors
@@ -201,6 +201,13 @@ async def danmaku(url: str, **filters) -> Result:
     from . import explore
 
     return await explore.danmaku(await _content(False), url, **filters)
+
+
+@public
+async def video_covers(bvids: list[str], links: covers.CoverLinks) -> Result:
+    _grant("media")
+    diagnostics.stage("covers")
+    return await covers.render(Network(), bvids, links)
 
 
 @public

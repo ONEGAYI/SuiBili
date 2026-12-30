@@ -10,6 +10,8 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 
 **想让 AI 帮你整理收藏？** 把仓库链接和[安装清单](INSTALL.md)交给它即可。AI 提交一批建议后，Windows 会自动打开审批台。你看封面和去向，勾选要执行的视频，在系统窗口确认一次即可。
 
+**只记得封面？** 试试问「帮我搜天文入门课，找出封面上有星图的那一期」。搜索结果带封面链接。授予 `media` 权限后，助手可以一次看最多 9 张编号封面，再单独放大一张。用 `suibili help covers` 查看示例。
+
 <a id="demo"></a>
 
 ## 字幕里没有的词，也能在图里找到
@@ -163,6 +165,7 @@ args = ["--access", "favorites,asr"]
 | 完整教程、版本和状态 | help、doctor、status | bili_help、bili_doctor、bili_status |
 | 视频信息、章节和字幕 | video、read | bili_video、bili_extract |
 | 个人列表、站内搜索 | list、search、uploads、popular | bili_list、bili_search |
+| 看视频封面 | 列表及 video 返回 cover_url | bili_covers（单张或编号拼图） |
 | 收藏整理 | [suibili desk](prototypes/favorites/README.md) | bili_fav_propose、bili_fav_open、bili_fav_status（默认不注册） |
 | 评论、弹幕 | comments、danmaku | bili_comments、bili_danmaku |
 | 取图、音轨和本地转写 | media、transcribe | bili_media、bili_transcribe |

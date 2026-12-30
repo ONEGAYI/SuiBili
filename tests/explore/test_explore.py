@@ -53,6 +53,28 @@ async def test_search_pages_keep_rows_when_server_ignores_page_size(api):
     assert api.get.await_count == 3
 
 
+async def test_search_counts_only_videos_and_can_advance_past_course_pages(api):
+    card = {"type": "ketang", "bvid": "", "title": "课堂"}
+    api.get.return_value = {
+        "numPages": 3,
+        "result": [card, dict(ITEM, type="video"), card, dict(ITEM, bvid=SECOND)],
+    }
+    params = dict(source="search", query="星图")
+    first = await discover(api, **params, limit=1)
+    second = await discover(api, **params, cursor=first["next_cursor"])
+    assert [r["bvid"] for r in first["items"] + second["items"]] == [BV, SECOND]
+    api.get.return_value = {"numPages": 3, "result": [card]}
+    empty = await discover(api, **params, cursor=second["next_cursor"])
+    assert api.get.await_args.kwargs["page"] == 2
+    assert not empty["items"] and empty["next_cursor"]
+    api.get.return_value = {"numPages": 3, "result": [ITEM]}
+    last = await discover(api, **params, cursor=empty["next_cursor"])
+    assert api.get.await_args.kwargs["page"] == 3 and last["next_cursor"] is None
+    api.get.return_value = {"result": [dict(card, type="video")]}
+    with pytest.raises(SuiError, match="BAD_RESPONSE"):
+        await discover(api, **params)
+
+
 async def test_popular_and_uploads_use_their_own_shapes(api):
     api.get.return_value = {
         "list": [
@@ -80,6 +102,25 @@ async def test_popular_and_uploads_use_their_own_shapes(api):
     assert page["items"][0]["duration_sec"] == 180 and page["next_cursor"] is None
     assert api.get.await_args.kwargs["mid"] == 34
     assert api.get.await_args.args == ("uploads",)
+
+
+@pytest.mark.parametrize("source", ["search", "popular", "uploads"])
+async def test_discovery_includes_static_cover_only_without_fetching_images(api, source):
+    photo = "i0.hdslb.com/bfs/archive/" + "c" * 40 + ".jpg"
+    rows = [
+        dict(ITEM, pic="//" + photo),
+        dict(ITEM, bvid=SECOND, pic="https://" + photo + "?token=secret"),
+    ]
+    api.get.return_value = {
+        "search": {"result": rows},
+        "popular": {"list": rows},
+        "uploads": {"list": {"vlist": rows}},
+    }[source]
+    params = {"search": {"query": "课程"}, "popular": {}, "uploads": {"uid": 34}}[source]
+    result = await discover(api, source=source, **params)
+    assert [r["cover_url"] for r in result["items"]] == ["https://" + photo, None]
+    assert "secret" not in str(result)
+    assert api.get.await_count == 1
 
 
 @pytest.mark.parametrize(

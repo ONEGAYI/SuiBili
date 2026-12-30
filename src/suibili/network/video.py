@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from suibili import diagnostics
 from suibili.contracts import SuiError
-from suibili.library import cover_key
+from suibili.covers import cover_key, cover_url
 
 _BVID = r"BV[A-Za-z0-9]{10}"
 _ID = re.compile(rf"{_BVID}|av[1-9][0-9]{{0,18}}")
@@ -101,6 +101,7 @@ def metadata(
     result = {
         "bvid": video.bvid,
         "title": video.title,
+        "cover_url": cover_url(payload["data"].get("pic")),
         "uploader": video.owner.name,
         "page": page,
         "part_title": part.part,

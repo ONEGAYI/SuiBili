@@ -41,6 +41,8 @@ _STAGES = {
     "session_clear",
     "short_link",
     "video_view",
+    "covers",
+    "video_covers",
     "asr_config",
     "list_videos",
     "history",

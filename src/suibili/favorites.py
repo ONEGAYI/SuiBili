@@ -18,7 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import app, diagnostics
 from .auth.storage import Store
 from .contracts import SuiError
-from .library import cover_key, folder_visibility, invalid_candidate
+from .covers import cover_key
+from .library import folder_visibility, invalid_candidate
 from .network import Api, Network
 from .network.favorites import write
 

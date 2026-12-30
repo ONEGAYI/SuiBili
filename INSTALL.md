@@ -36,6 +36,7 @@ if ($LASTEXITCODE) { throw "请先修复审批台依赖" }
 | 用户授权 | 启动参数 |
 | --- | --- |
 | 只看公开内容 | 无额外参数，并确保没有从环境继承私有权限 |
+| 搜索并查看封面图片 | `--access media`（仅取链接不需要此权限；该权限也允许媒体提取） |
 | 读取本人收藏 | `--access favorites` |
 | 收藏整理、投递到核对台 | `--access favorites,favorite_proposals` |
 

@@ -4,6 +4,7 @@ import html
 import re
 
 from suibili.contracts import ReadingApi, SuiError
+from suibili.covers import cover_url
 
 from .pages import PAGE_SIZE, Page, natural, require, rows, text
 
@@ -32,6 +33,7 @@ def _video(item: dict, source: str) -> dict:
     return {
         "bvid": bvid,
         "url": f"https://www.bilibili.com/video/{bvid}/",
+        "cover_url": cover_url(item.get("pic") or item.get("cover")),
         "title": text(title, 256),
         "uploader": text(uploader, 80),
         "views": natural(views),
@@ -82,6 +84,11 @@ async def discover(
         data = await api.get("popular", pn=page.number, ps=PAGE_SIZE)
         entries = rows(data, "list")
         more = not data.get("no_more", len(entries) < PAGE_SIZE)
-    result = page.slice(entries, limit, more=bool(entries) and more)
+    more = bool(entries) and more
+    if source == "search":
+        # A video search can mix in non-video cards (e.g. ketang). Count videos
+        # within the page, but advance by the original server page even if all were cards.
+        entries = [row for row in entries if row.get("type", "video") == "video"]
+    result = page.slice(entries, limit, more=more)
     result["items"] = [_video(entry, source) for entry in result["items"]]
     return {"source": source, **result}

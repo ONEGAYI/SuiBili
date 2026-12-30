@@ -51,6 +51,7 @@ async def test_history_preserves_part_and_uses_real_server_cursor():
             "uploader": "讲师",
             "bvid": BV,
             "cid": 7008,
+            "cover_url": None,
             "page": 8,
             "part_title": "分节",
             "progress_sec": 45,
@@ -239,10 +240,24 @@ async def test_cover_projection_is_opt_in_and_drops_arbitrary_addresses():
     args = dict(source="favorites", target=123, limit=20)
     basic = await list_videos(client(data), **args)
     assert all("cover_key" not in row for row in basic["items"])
+    assert [row["cover_url"] for row in basic["items"]] == ["https://" + url] * 3 + [None] * 5
     result = await list_videos(client(data), include_cover=True, **args)
     assert [row["cover_key"] for row in result["items"]] == ["i1/" + image] * 3 + [None] * 5
     with pytest.raises(SuiError, match="INVALID_REQUEST"):
-        await list_videos(client(), source="history", include_cover=True)
+        await list_videos(client(), source="favorites", include_cover=True)
+
+
+@pytest.mark.parametrize("source", ["history", "toview"])
+async def test_personal_video_rows_have_cover_url_and_optional_key(source):
+    key = "b" * 40 + ".png"
+    row = history() if source == "history" else {"bvid": BV, "title": "样例"}
+    row["cover" if source == "history" else "pic"] = "//i2.hdslb.com/bfs/archive/" + key
+    data = {"list": [row], "cursor": {"max": 0, "business": "", "view_at": 0}}
+    video = (await list_videos(client(data), source=source))["items"][0]
+    assert video["cover_url"] == "https://i2.hdslb.com/bfs/archive/" + key
+    assert "cover_key" not in video
+    with_key = (await list_videos(client(data), source=source, include_cover=True))["items"][0]
+    assert with_key == {**video, "cover_key": "i2/" + key}
 
 
 async def test_cover_option_still_obeys_favorites_grant(tmp_path, monkeypatch):

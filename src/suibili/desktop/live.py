@@ -3,15 +3,14 @@
 import asyncio
 import base64
 import os
-import re
 import sys
-from io import BytesIO
 from pathlib import Path
 from threading import Event, Lock, Thread
 
 from PIL import Image
 
 from suibili.contracts import SuiError
+from suibili.covers import fetch_image
 from suibili.network import Network
 
 
@@ -24,30 +23,14 @@ def duration(seconds):
 
 
 async def thumbnail(network, key):
-    """Anonymous static CDN only. No arbitrary URL, redirects, SVG, or full-size files."""
-    if not isinstance(key, str) or not re.fullmatch(
-        r"i[012]/[a-fA-F0-9]{32,64}\.(?:jpe?g|png|webp)", key
-    ):
+    fetched = await fetch_image(network, key)
+    if fetched is None:
         return None
-    server, name = key.split("/")
-    url = f"https://{server}.hdslb.com/bfs/archive/{name}@320w_180h_1c.webp"
-    async with network._open("GET", url, timeout=7) as response:
-        if response.status_code != 200:
-            return None
-        body = bytearray()
-        async for chunk in response.aiter_bytes(chunk_size=16384):
-            body.extend(chunk)
-            if len(body) > 256 * 1024:
-                return None
-    try:
-        with Image.open(BytesIO(body), formats=["WEBP", "JPEG", "PNG"]) as pic:
-            if max(pic.size) > 640 or getattr(pic, "is_animated", False):
-                return None
-            pic.load()
-            mime = Image.MIME[pic.format]
-    except (OSError, ValueError, Image.DecompressionBombError, KeyError):
-        return None
-    return "data:" + mime + ";base64," + base64.b64encode(body).decode("ascii")
+    pic, body = fetched
+    with pic:
+        return (
+            "data:" + Image.MIME[pic.format] + ";base64," + base64.b64encode(body).decode("ascii")
+        )
 
 
 class Feed:
