@@ -244,6 +244,7 @@ async def test_stdio_contract(home):
             "bili_list",
             "bili_extract",
             "bili_search",
+            "bili_covers",
             "bili_comments",
             "bili_danmaku",
             "bili_media",
@@ -254,6 +255,9 @@ async def test_stdio_contract(home):
         writes = {"bili_media", "bili_note"}
         assert all(t.annotations.readOnlyHint for n, t in tools.items() if n not in writes)
         assert not tools["bili_note"].annotations.readOnlyHint
+        assert set(tools["bili_covers"].inputSchema["properties"]) == {"bvids"}
+        denied_covers = await client.call_tool("bili_covers", {"bvids": ["BV0123456789"]})
+        assert denied_covers.structuredContent == {"error": "ACCESS_DENIED"}
         assert not tools["bili_note"].annotations.destructiveHint
         for n in ("bili_find", "bili_note"):
             assert not {"output", "library", "path"} & set(tools[n].inputSchema["properties"])

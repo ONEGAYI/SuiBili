@@ -26,6 +26,7 @@ def metadata():
             "bvid": BV,
             "aid": 42,
             "title": "课程",
+            "pic": "//i1.hdslb.com/bfs/archive/" + "b" * 40 + ".jpg",
             "owner": {"name": "老师", "mid": 100},
             "duration": 200,
             "pages": [
@@ -153,6 +154,7 @@ async def test_direct_video_returns_only_selected_part(url, query, page):
     assert video == {
         "bvid": BV,
         "title": "课程",
+        "cover_url": "https://i1.hdslb.com/bfs/archive/" + "b" * 40 + ".jpg",
         "uploader": "老师",
         "page": page,
         "part_title": "开始" if page == 1 else "后续",

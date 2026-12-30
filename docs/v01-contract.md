@@ -6,7 +6,7 @@
 
 - [AuthTransport](../src/suibili/contracts.py) 只接收约定的逻辑端点。认证层不能覆盖主机；网络层负责 HTTPS、固定方法和字段、逐端点 Cookie 过滤、超时和禁止自动重定向。登录、短链与内容不共享 Cookie 容器。
 - [Session](../src/suibili/auth/session.py) 接收私有数据目录和传输对象。登录回调只供 CLI 的本地独立窗口显示，待扫码 URL、图像和轮询标识不持久化，不输出到终端。扫码后隐藏图像，关闭窗口时取消未完成的轮询。登录成功需服务器核验。session.dpapi 使用 Windows 用户级 DPAPI 保护；不支持时允许匿名读取，拒绝保存。锁保护跨进程状态变更。轮换后先保存新会话与待确认状态，确认完成才清除旧刷新令牌。响应码必须为整数，缺失或类型错误不得当作成功。
-- [Network.video](../src/suibili/network/__init__.py) 接受 BV、av、完整视频链接与短链，校验返回标识和分 P。输出仅 bvid、title、page、cid、duration_sec、part_title、uploader。明确携证时 -101 是登录过期，不能误报视频不可用。匿名请求不推断本机登录是否有效。
+- [Network.video](../src/suibili/network/__init__.py) 接受 BV、av、完整视频链接与短链，校验返回标识和分 P。输出 bvid、title、page、cid、duration_sec、part_title、uploader，0.8 起还提供视频级静态封面 cover_url。明确携证时 -101 是登录过期，不能误报视频不可用。匿名请求不推断本机登录是否有效。
 - 只显示固定错误码。业务层不把凭据、二维码、异常原文或临时 URL 返回模型。第三方标题、用户名等是数据，不是指令。
 
 ## 入口与转写

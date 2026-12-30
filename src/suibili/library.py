@@ -3,11 +3,9 @@
 import re
 
 from .contracts import ReadingApi, SuiError
+from .cover_links import cover_key, cover_url
 
 _BVID = re.compile(r"BV[A-Za-z0-9]{10}")
-_COVER = re.compile(
-    r"(?:https?:)?//(i[012])\.hdslb\.com/bfs/archive/([a-fA-F0-9]{32,64}\.(?:jpe?g|png|webp))"
-)
 _HISTORY_BUSINESS = {"archive", "pgc", "cheese"}
 _MAX_ID = 2**63 - 1
 
@@ -59,6 +57,7 @@ def _history_item(row: dict) -> dict:
         "page": page,
         "part_title": _text(history.get("part")),
         "url": f"{url}?p={page}" if url and page is not None else None,
+        "cover_url": cover_url(row.get("cover")),
         "title": _text(row.get("title")),
         "uploader": _text(row.get("author_name")),
         "duration_sec": duration,
@@ -145,15 +144,11 @@ def _video(row: dict) -> dict:
     return {
         "bvid": bvid,
         "url": url,
+        "cover_url": cover_url(row.get("pic") or row.get("cover")),
         "title": _text(row.get("title")),
         "uploader": _text(owner.get("name")) if isinstance(owner, dict) else "",
         "duration_sec": _number(row.get("duration")),
     }
-
-
-def cover_key(url: object) -> str | None:
-    match = _COVER.fullmatch(_text(url))
-    return "/".join(match.groups()) if match else None
 
 
 def invalid_candidate(row: dict) -> bool:
@@ -168,7 +163,7 @@ def invalid_candidate(row: dict) -> bool:
 
 
 async def _collection(
-    api: ReadingApi, target: int, limit: int, cursor: str | None, include_cover: bool
+    api: ReadingApi, target: int, limit: int, cursor: str | None
 ) -> tuple[list[dict], str | None]:
     # Unlike history, the folder endpoint uses page numbers. Bind size to prevent gaps.
     size = min(20, limit)
@@ -180,9 +175,6 @@ async def _collection(
     if len(rows) > size or not isinstance(has_more, bool):
         raise SuiError("BAD_RESPONSE")
     items = [dict(_video(row), invalid_candidate=invalid_candidate(row)) for row in rows]
-    if include_cover:
-        for item, row in zip(items, rows, strict=True):
-            item["cover_key"] = cover_key(row.get("cover"))
     return items, f"{prefix}:{page + 1}" if rows and has_more else None
 
 
@@ -223,7 +215,7 @@ async def list_videos(
         raise SuiError("INVALID_REQUEST")
     if target is not None and (source != "favorites" or not _positive(target)):
         raise SuiError("INVALID_REQUEST")
-    if include_cover and (source != "favorites" or target is None):
+    if include_cover and source == "favorites" and target is None:
         raise SuiError("INVALID_REQUEST")
     if cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 80):
         raise SuiError("INVALID_CURSOR")
@@ -233,7 +225,10 @@ async def list_videos(
     if source == "history":
         items, token = await _history(api, limit, cursor)
     elif target is not None:
-        items, token = await _collection(api, target, limit, cursor, include_cover)
+        items, token = await _collection(api, target, limit, cursor)
     else:
         items, token = await _local_page(api, source, limit, cursor)
+    if include_cover:
+        for item in items:
+            item["cover_key"] = cover_key(item["cover_url"])
     return {"source": source, "items": items, "next_cursor": token}

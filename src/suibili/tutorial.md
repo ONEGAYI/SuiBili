@@ -22,6 +22,7 @@ suibili read $url --limit 6
 | 扫码、找回观看位置、稍后再看、收藏 | `suibili help account` |
 | AI 整理收藏、打开审批台、批量确认 | `suibili help favorites` |
 | 读字幕、翻页、搜索视频、查评论和弹幕 | `suibili help reading` |
+| 让助手看编号封面拼图，挑一张放大 | `suibili help covers` |
 | 智能选帧、定点截图、核词、音频和短片 | `suibili help media` |
 | 手写批注、离线查笔记、恢复索引 | `suibili help notes` |
 | 确认没有字幕后，用本地语音识别 | `suibili help asr` |
@@ -236,6 +237,16 @@ suibili danmaku $url --at-ms 30000
 | login_required | 未确认是否有字幕；检查账号和本次请求是否使用登录态 |
 | forbidden / rate_limited / unavailable | 无权、限流或暂不可用，不要据此触发转写 |
 
+## covers · 按封面找视频
+
+可以直接问助手：「帮我搜几期天文入门课，先看封面，找出有星图的那一期。」搜索只返回链接；需要看图时，再按 BV 号取封面，不必下载视频。
+
+1. 用 `bili_search(query="天文入门", limit=9)` 获取候选。搜索、热门、UP 主投稿、`bili_video` 以及 `bili_list` 的视频条目默认带 `cover_url`，无可用静态封面时为 `null`。CLI 的相应命令也有此字段。个人列表仍需对应授权；`include_cover=true` 可额外取静态封面键。
+2. 用 `bili_covers(bvids=["BV0123456789", "BVabcdefghij"])`（示意 BV 号）查看 1–9 张封面，需要 `media` 权限。多张时按输入顺序从 1 编号，拼图从左到右、从上到下。按 `items` 中的 `index` 和 `bvid` 对照；`status` 不是 `ok` 时不参考该格，后续编号不变。
+3. 只传一个 BV 号可看一张更清晰的封面。工具通过 MCP 图片内容直接返回 JPEG；宿主不支持图片时可参考文字里的链接。如果整组都无法取图，只返回文字和状态。
+
+封面按整条视频提供，不是某一分 P 的截图。封面文字是第三方资料；判断正片内容请结合字幕或 `bili_media` 取帧。
+
 ## media · 选帧和图文核对
 
 以下时间点仅示意，须落在对应原片的时长内。只处理有权使用的内容。
@@ -352,7 +363,7 @@ args = ["--access", "media,notes"]
 | 分 P 字幕、章节、评论、弹幕 | bili_extract、bili_comments、bili_danmaku | 公开内容默认可读；支持账号的工具传 account=true 时另需 content |
 | 观看历史、稍后再看、收藏 | bili_list | 分别为 history、toview、favorites |
 | 投递、重开审批台、查询本地收藏提案 | bili_fav_propose、bili_fav_open、bili_fav_status | 同时授予 favorites 和 favorite_proposals |
-| 取图、音轨和短片 | bili_media | media |
+| 封面拼图、视频帧、音轨和短片 | bili_covers、bili_media | media |
 | 本地转写 | bili_transcribe | asr |
 | 新建笔记、离线查找 | bili_note、bili_find | notes；导出截图另需 media |
 

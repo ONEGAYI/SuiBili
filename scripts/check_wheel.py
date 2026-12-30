@@ -119,6 +119,7 @@ async def check_stdio(cwd: Path, env: dict[str, str], version: str, tutorial: st
             "bili_list",
             "bili_extract",
             "bili_search",
+            "bili_covers",
             "bili_comments",
             "bili_danmaku",
             "bili_media",

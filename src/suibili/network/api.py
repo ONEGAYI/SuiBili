@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from suibili import diagnostics
 from suibili.contracts import SuiError
+from suibili.cover_links import cover_address
 
 from . import wbi
 
@@ -215,6 +216,23 @@ class Api:
                 url, params=None if route.signed else fields, cookies=cookies
             )
             return _data(content, sent_ticket=bool(cookies), media_list=endpoint == "favorite_ids")
+
+    async def cover(self, key: str, *, large: bool = False) -> bytes | None:
+        """Fetch only anonymous archive images, never follow a CDN redirect."""
+        address = cover_address(key)
+        if not address:
+            return None
+        suffix = "@960w.webp" if large else "@320w_180h_1c.webp"
+        limit = 1024 * 1024 if large else 256 * 1024
+        async with self._network._open("GET", address + suffix, timeout=7) as response:
+            if response.status_code != 200:
+                return None
+            body = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=16384):
+                body.extend(chunk)
+                if len(body) > limit:
+                    return None
+            return bytes(body)
 
     async def subtitle(self, url: str) -> dict:
         diagnostics.stage("subtitle")
