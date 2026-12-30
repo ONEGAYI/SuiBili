@@ -197,6 +197,56 @@ async def test_unauthorized_one_source_cannot_erase_another(studio):
     read.assert_awaited_once_with("toview")
 
 
+@pytest.mark.parametrize("scope", ["favorites", "toview", "history"])
+async def test_denied_refresh_invalidates_only_affected_source(studio, scope):
+    srv, _, read = studio
+    folder = dict(id=11, mid=20, title="公开", attr=2, media_count=5)
+    directory = {"list": [folder, dict(folder, id=12)]}
+    rows = [dict(_later(i), id=i, type=2, history={"bvid": f"BV{i:010}"}) for i in range(1, 6)]
+    other = "history" if scope == "toview" else "toview"
+    failures = set()
+
+    async def serve(endpoint, **kwargs):
+        if endpoint in failures:
+            raise SuiError("ACCESS_DENIED")
+        if endpoint == "profile":
+            return {"isLogin": True, "mid": 20}
+        if endpoint == "folders":
+            return directory
+        if endpoint == "favorites":
+            return {"medias": rows, "has_more": False}
+        return {"list": rows}
+
+    read.side_effect = serve
+    listing = {"source": scope, "limit": 5 if scope == "history" else 3}
+    if scope == "favorites":
+        listing["target"] = 11
+        _, index = await srv.call_tool("bili_list", {"source": scope, "limit": 1})
+    _, start = await srv.call_tool("bili_list", listing)
+    assert start.get("items")
+    query = {"scopes": [scope], "limit": 1}
+    _, first = await srv.call_tool("bili_search", query)
+    assert first.get("next_cursor")
+    _, independent = await srv.call_tool("bili_search", dict(query, scopes=[other]))
+    failures.update([scope, "folders"])
+    _, refused = await srv.call_tool("bili_list", listing)
+    assert refused.get("error") == "ACCESS_DENIED"
+    _, tail = await srv.call_tool("bili_search", dict(query, cursor=first["next_cursor"]))
+    assert tail.get("error") == "INVALID_CURSOR"
+    if scope != "history":
+        _, tail = await srv.call_tool("bili_list", dict(listing, cursor=start["next_cursor"]))
+        assert tail.get("error") == "ACCESS_DENIED"
+    if scope == "favorites":
+        _, tail = await srv.call_tool(
+            "bili_list", {"source": scope, "cursor": index["next_cursor"]}
+        )
+        assert tail.get("error") == "ACCESS_DENIED"
+    _, tail = await srv.call_tool(
+        "bili_search", dict(query, scopes=[other], cursor=independent["next_cursor"])
+    )
+    assert tail.get("items")
+
+
 async def test_site_native_filters_and_uploader_candidates_do_not_read_login(studio):
     srv, login, read = studio
     read.return_value = {

@@ -122,9 +122,11 @@ def _envelope(content: bytes, *, sent_ticket: bool = False, key_lookup: bool = F
 def _data(
     content: bytes, *, sent_ticket: bool = False, key_lookup: bool = False, media_list: bool = False
 ) -> dict:
-    data = _envelope(content, sent_ticket=sent_ticket, key_lookup=key_lookup).get("data")
+    body = _envelope(content, sent_ticket=sent_ticket, key_lookup=key_lookup)
+    data = body.get("data")
     if media_list:
-        if data is not None and not isinstance(data, list):
+        # An explicit null can represent an empty folder. A missing payload cannot.
+        if "data" not in body or (data is not None and not isinstance(data, list)):
             raise SuiError("BAD_RESPONSE")
         return {"medias": data}
     if data is None:

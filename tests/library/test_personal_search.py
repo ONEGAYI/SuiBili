@@ -1,13 +1,18 @@
 """Synthetic personal search feeds; all observations stay inside this process."""
 
+from functools import partial
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from suibili import cover_links, favorite_hints
 from suibili.contracts import SuiError
 from suibili.explore import personal
 from suibili.explore.search_flow import SearchFlow
 from suibili.explore.search_types import Query
+from suibili.explore.session import SearchSession
+from suibili.favorite_hints import RecentFavorites
 from suibili.library import list_videos
 
 BV = "BVab12345678"
@@ -228,6 +233,133 @@ def folder_call(fid, page, size=20):
     return call("favorites", media_id=fid, ps=size, pn=page, platform="web")
 
 
+async def test_split_favorite_pages_keep_sparse_positions_and_desk_hints_without_refetch():
+    media = [medium(i) for i in range(1, 23)]
+    media[4].update(type=12)
+    media[5].update(title="已失效视频", attr=9)
+    media[6].update(cover="//i1.hdslb.com/bfs/archive/" + "a" * 40 + ".jpg")
+    media[7].update(owner={"name": "甲"})
+
+    def read(endpoint, *, media_id, ps, pn, platform):
+        rows = [r for r in media[(pn - 1) * ps : pn * ps] if r["id"] not in (2, 16)]
+        return {"medias": rows, "has_more": pn * ps < len(media)}
+
+    api = client()
+    api.get.side_effect = read
+    cache = personal.LibraryCache()
+    recent = RecentFavorites()
+    args = dict(
+        source="favorites", target=101, cache=cache, remember=partial(recent.remember, "a", 101)
+    )
+    items, token = [], None
+    for limit in (3, 4, 10, 2, 1):
+        page = await list_videos(api, **args, limit=limit, cursor=token, include_cover=True)
+        items.extend(page["items"])
+        token = page["next_cursor"]
+    assert token is None
+    assert [v["bvid"] for v in items] == [r["bv_id"] for r in media if r["id"] not in (2, 16)]
+    assert [v["bvid"] for v in items if v["invalid_candidate"]] == ["BV0000000006"]
+    assert items[5]["cover_key"] == "i1/" + "a" * 40 + ".jpg"
+    assert items[6]["uploader"] == "甲"
+    assert DECOY not in str(items) and all("aid" not in v for v in items)
+    changes = [SimpleNamespace(source=101, bvid=v["bvid"]) for v in items]
+    hints = recent.select("a", changes)
+    assert "3" not in hints and len(hints) == 19  # non-video stays in the list only
+    assert hints["4"][1]["attr"] == 9 and hints["6"][1]["upper"] == {"name": "乙"}
+    assert [hints[str(i)][1]["page"] for i in (17, 18, 19)] == [1, 2, 2]
+    assert api.get.await_args_list == [folder_call(101, 1), folder_call(101, 2)]
+
+
+async def test_throttle_after_cached_tail_leaves_a_stateless_cursor_at_the_unread_page():
+    api = client(
+        {"medias": [medium(i) for i in range(1, 5)], "has_more": True},
+        {"medias": [], "has_more": True},
+        SuiError("RATE_LIMITED"),
+        {"medias": [medium(42)]},
+    )
+    cache = personal.LibraryCache()
+    args = dict(source="favorites", target=101, limit=3)
+    first = await list_videos(api, **args, cache=cache)
+    middle = await list_videos(api, **args, cursor=first["next_cursor"], cache=cache)
+    assert middle["partial_error"] == "RATE_LIMITED"
+    assert [item["bvid"] for item in middle["items"]] == ["BV0000000004"]
+    assert middle["next_cursor"] == "favorites:101:20:3"
+    last = await list_videos(api, **args, cursor=middle["next_cursor"])
+    assert last["items"][0]["bvid"] == "BV0000000042" and last["next_cursor"] is None
+    assert api.get.await_args_list == [folder_call(101, pn) for pn in (1, 2, 3, 3)]
+
+
+async def test_resume_does_not_restart_list_or_approval_freshness(monkeypatch):
+    now = 1000
+    monkeypatch.setattr(personal, "monotonic", lambda: now)
+    monkeypatch.setattr(favorite_hints, "time", lambda: now)
+    recent = RecentFavorites()
+    cache = personal.LibraryCache()
+    before = [medium(i) for i in range(1, 6)]
+    api = client({"medias": before}, {"medias": [*before[:4], medium(50)]})
+    args = dict(
+        source="favorites", target=101, cache=cache, remember=partial(recent.remember, "a", 101)
+    )
+    first = await list_videos(api, **args, limit=3)
+    now += 299
+    middle = await list_videos(api, **args, limit=1, cursor=first["next_cursor"])
+    change = SimpleNamespace(source=101, bvid=middle["items"][0]["bvid"])
+    assert recent.select("a", [change])["0"][0] == 1000
+    assert api.get.await_count == 1
+    now += 1
+    last = await list_videos(api, **args, limit=1, cursor=middle["next_cursor"])
+    assert last["items"][0]["bvid"] == "BV0000000050" and api.get.await_count == 2
+    now = 1000 + favorite_hints.FRESH_SECONDS
+    assert recent.select("a", [change]) == {}
+
+
+@pytest.mark.parametrize("source", ["favorites", "toview"])
+async def test_split_page_cannot_revive_or_extend_a_cover_link(monkeypatch, source):
+    now = 1000
+    monkeypatch.setattr(personal, "monotonic", lambda: now)
+    monkeypatch.setattr(cover_links, "monotonic", lambda: now)
+    links = cover_links.CoverLinks()
+    url = "https://i1.hdslb.com/bfs/archive/" + "a" * 40 + ".jpg"
+    rows = [medium(i, cover=url) for i in range(1, 6)]
+    api = client({"medias": rows} if source == "favorites" else {"list": rows})
+    args = dict(source=source, cache=personal.LibraryCache())
+    if source == "favorites":
+        args["target"] = 101
+    first = await list_videos(api, **args, limit=3)
+    now += 100
+    links.remember({"bvid": "BV0000000004", "cover_url": None})
+    last = await list_videos(api, **args, cursor=first["next_cursor"], include_cover=True)
+    links.remember(last)
+    assert links.get("BV0000000004") is None and links.get("BV0000000005") == url
+    now += 200
+    assert links.get("BV0000000005") is None
+    assert api.get.await_count == 1
+
+
+@pytest.mark.parametrize("change", ["login", "permissions", "receipt", "directory", "visibility"])
+async def test_split_page_never_survives_a_changed_access_or_revision(change):
+    searches = SearchSession()
+    grants = frozenset({"favorites"})
+    cache = searches.bind("login", grants)
+    cache.remember_directory(4242, [PUBLIC])
+    rows = [medium(i) for i in range(1, 5)]
+    api = client({"medias": rows}, {"medias": [*rows[:3], medium(40)]})
+    args = dict(source="favorites", target=101, limit=3)
+    first = await list_videos(api, **args, cache=cache)
+    if change == "login":
+        searches.bind("another", grants)
+    elif change == "permissions":
+        searches.bind("login", grants | {"history"})
+    elif change == "receipt":
+        searches.observe_receipt({"results": ["applied"]})
+    elif change == "directory":
+        cache.remember_directory(4242, [PUBLIC, dict(PUBLIC, id=222)])
+    else:
+        cache.remember_directory(4242, [dict(PUBLIC, attr=1)])
+    last = await list_videos(api, **args, cache=searches.library, cursor=first["next_cursor"])
+    assert last["items"][0]["bvid"] == "BV0000000040" and api.get.await_count == 2
+
+
 async def test_public_folders_keep_actual_locations_and_follow_hidden_pages_across_retry():
     folders = [
         PRIVATE,
@@ -291,6 +423,60 @@ async def test_public_folders_keep_actual_locations_and_follow_hidden_pages_acro
     ]
 
 
+async def test_search_forwards_only_fresh_verified_folder_pages_to_review():
+    api = client(
+        PROFILE,
+        {"list": [PUBLIC, PRIVATE]},
+        {"medias": [medium(1, type=12), medium(2, duration=81)], "has_more": True},
+        {"medias": [], "has_more": True},
+        {"medias": [medium(44, title="已失效视频", attr=9)]},
+    )
+    cache, recent = personal.LibraryCache(), RecentFavorites()
+    remember = Mock(wraps=partial(recent.remember, "a"))
+    q = Query(scopes=("favorites",))
+    for _ in range(2):
+        token = None
+        for _ in range(3):
+            batch = await personal.fetch(api, q, "favorites", token, cache, remember=remember)
+            token = batch.next_position
+            assert all("attr" not in item and "upper" not in item for item in batch.items)
+        assert token is None
+    assert [(c.args[0], c.args[2]) for c in remember.call_args_list] == [(101, 0), (101, 40)]
+    changes = [
+        SimpleNamespace(source=fid, bvid=f"BV{i:010}")
+        for fid, i in [(101, 1), (101, 2), (101, 44), (102, 2)]
+    ]
+    assert not recent.select("b", changes)
+    hints = recent.select("a", changes)
+    assert hints.keys() == {"1", "2"} and DECOY not in str(hints)
+    assert hints["1"][1]["duration"] == 81 and hints["1"][1]["page"] == 1
+    assert hints["2"][1]["attr"] == 9 and hints["2"][1]["page"] == 3
+    assert api.get.await_count == 5
+
+
+async def test_search_hints_cannot_carry_nested_data_or_change_a_resource_type():
+    rows = [
+        medium(1, attr={"token": DECOY}, duration={"url": DECOY}),
+        medium(2, upper={"name": {"uri": DECOY}}),
+        medium(3, type=2.0, title="已失效视频", attr=9),
+    ]
+    api = client(PROFILE, {"list": [PUBLIC]}, {"medias": rows})
+    recent = RecentFavorites()
+    await personal.fetch(
+        api,
+        Query(scopes=("favorites",)),
+        "favorites",
+        None,
+        personal.LibraryCache(),
+        remember=partial(recent.remember, "a"),
+    )
+    changes = [SimpleNamespace(source=101, bvid=r["bv_id"]) for r in rows]
+    hints = recent.select("a", changes)
+    assert DECOY not in str(hints)
+    assert hints.keys() == {"0"}
+    assert hints["0"][1]["duration"] is None and hints["0"][1]["attr"] is None
+
+
 async def test_search_reuses_entire_small_sparse_list_pages_then_advances_by_raw_slots():
     api = client(
         PROFILE,
@@ -341,10 +527,12 @@ async def test_contradictory_page_metadata_cannot_leak_or_authorize_a_second_req
         {"info": dict(info, title="私密"), "medias": [medium(555)], "has_more": True},
     )
     cache = personal.LibraryCache()
+    remember = Mock()
     q = Query(scopes=("favorites",), folder_ids=(101,))
     for _ in range(2):
         with pytest.raises(SuiError, match="^ACCESS_DENIED$"):
-            await personal.fetch(api, q, "favorites", None, cache)
+            await personal.fetch(api, q, "favorites", None, cache, remember=remember)
+    remember.assert_not_called()
     assert api.get.await_args_list == [
         call("profile"),
         call("folders", up_mid=4242),

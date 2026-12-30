@@ -95,6 +95,9 @@ class Library:
             return httpx.Response(200, json=self.reply)
         elif op == "nav":
             data = dict(isLogin=True, mid=20)
+        elif op == "info":
+            fid = int(p["media_id"])
+            data = dict(id=fid, mid=20, title=str(fid), attr=1, media_count=len(self.folders[fid]))
         elif op == "view":
             aid = int(p["bvid"][2:])
             row = self.row(aid)
@@ -427,7 +430,8 @@ async def test_per_video_unavailability_never_masks_sibling_global_failure(libra
         return await respond(req)
 
     library.respond = fail
-    view = await library.reviewer(2)
+    # Adds have no source page and must still request video details.
+    view = await library.reviewer(2, "add")
     if expected:
         with pytest.raises(SuiError, match=expected):
             await view.open()
@@ -601,6 +605,328 @@ async def test_twenty_moves(library):
     assert "hdslb" not in str(state)
 
 
+async def test_short_routes_only_query_directly_for_an_isolated_single_write(library):
+    changes = [*moves([100, 101]), *moves([115], 12)]
+    Inbox(app.home(), SPACE).submit([Change(**c) for c in changes])
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    receipt = await view.execute([0, 1, 2])
+    assert receipt["results"] == ["applied"] * 3
+    assert [op for op, _ in library.posts] == ["move", "move"]
+    reads = [row["requests"] for row in diagnostics.recent(app.home()) if row["event"] == "finish"]
+    assert len(reads) == 2
+    # The second move contains only one item. One direct read checks both
+    # memberships plus ownership/title/visibility instead of three requests.
+    assert [r.get("favorite_membership", 0) for r in reads] == [0, 1]
+    assert [r["favorite_ids"] for r in reads] == [3, 5]  # preview, then preflight + 2 fresh
+    assert [r["folders"] for r in reads] == [1, 2]
+    assert library.calls.count("list") == 2 and "view" not in library.calls
+
+
+async def test_same_video_multiple_targets_shares_detail_and_fallback_within_phase(library):
+    changes = [
+        Change(action="add", target=fid, bvid=library.video(100)["bvid"], reason="也加入")
+        for fid in (12, 22)
+    ]
+    library.incomplete = True  # Each target lacks a complete compact index.
+    Inbox(app.home(), SPACE).submit(changes)
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    receipt = await view.execute([0, 1])
+    assert receipt["results"] == ["applied", "applied"] and len(library.posts) == 2
+    traces = [r for r in diagnostics.recent(app.home()) if r["event"] == "finish"]
+    assert [r["requests"]["video_view"] for r in traces] == [1, 1]
+    # One direct fallback per snapshot covers both targets, then a new
+    # read after *each* independent write (never reuse across POSTs).
+    assert [r["requests"]["favorite_membership"] for r in traces] == [1, 3]
+    for trace, phase in zip(traces, ("review", "recheck"), strict=True):
+        assert trace["reconciliation"][phase]["exact_fallback"] == 1
+
+
+async def test_ids_without_bvid_use_one_folder_page_instead_of_many_detail_queries(library):
+    original = library.respond
+
+    async def numeric(req):
+        response = await original(req)
+        if req.url.path.endswith("/ids"):
+            data = response.json()
+            for entry in data["data"]:
+                entry.pop("bvid")
+            return httpx.Response(200, json=data)
+        return response
+
+    library.respond = numeric
+    view = await library.reviewer(14)
+    state = await view.open()
+    assert [row["title"] for row in state["rows"]] == [f"Video {i}" for i in range(100, 114)]
+    library.folders[11].remove(103)
+    receipt = await view.execute(list(range(14)))
+    assert receipt["results"] == ["applied"] * 3 + ["stale"] + ["applied"] * 10
+    assert library.calls.count("view") == 0
+    assert library.calls.count("list") == 1
+
+
+async def test_directory_lags_multiple_moves_but_live_ids_match_all_members(library):
+    # Keep unrelated IDs: an optimistic count or a successful POST isn't membership proof.
+    library.folders[11].append(410)
+    library.folders[12].append(420)
+    counts = {fid: len(ids) for fid, ids in library.folders.items()}
+    respond = library.respond
+
+    async def lag(req):
+        response = await respond(req)
+        if library.posts and req.url.path.endswith("/list-all") and "rid" not in req.url.params:
+            data = response.json()
+            for row in data["data"]["list"]:
+                row["media_count"] = counts[row["id"]]
+            return httpx.Response(200, json=data)
+        return response
+
+    library.respond = lag
+    view = await library.reviewer()
+    await view.open()
+    receipt = await view.execute(list(range(20)))
+    assert receipt["results"] == ["applied"] * 20
+    assert [op for op, _ in library.posts] == ["move", "move"]
+    assert library.folders == {11: [410], 12: [420], 22: [130, *range(100, 120)]}
+    reads = diagnostics.recent(app.home())[-1]["requests"]
+    assert reads.get("favorite_membership", 0) == 0
+    assert reads["favorite_ids"] == 7
+
+
+async def test_verified_single_then_batch_out_of_same_folder_with_persistent_count_lag(library):
+    original = library.respond
+
+    async def lag(req):
+        response = await original(req)
+        if library.posts and req.url.path.endswith("/list-all") and "rid" not in req.url.params:
+            data = response.json()
+            data["data"]["list"][0]["media_count"] = 15
+            return httpx.Response(200, json=data)
+        return response
+
+    library.respond = lag
+    changes = [*moves([100], target=12), *moves(range(101, 113))]
+    Inbox(app.home(), SPACE).submit([Change(**c) for c in changes])
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    receipt = await view.execute(list(range(13)))
+    assert receipt["results"] == ["applied"] * 13 and len(library.posts) == 2
+    assert library.folders[11] == [113, 114]
+    assert diagnostics.recent(app.home())[-1]["requests"]["favorite_membership"] == 1
+
+
+async def test_late_empty_count_confirms_explicit_null_with_one_directory_refresh(library):
+    original = library.respond
+    reads = []
+
+    async def delayed(req):
+        response = await original(req)
+        if not library.posts:
+            return response
+        if req.url.path.endswith("/ids") and req.url.params["media_id"] == "11":
+            reads.append("ids")
+            assert not library.folders[11]
+            return httpx.Response(200, json={"code": 0, "data": None})
+        if req.url.path.endswith("/list-all") and "rid" not in req.url.params:
+            reads.append("folders")
+            if reads.count("folders") == 1:
+                data = response.json()
+                data["data"]["list"][0]["media_count"] = 15
+                return httpx.Response(200, json=data)
+        return response
+
+    library.respond = delayed
+    view = await library.reviewer(15)
+    await view.open()
+    receipt = await view.execute(list(range(15)))
+    assert receipt["results"] == ["applied"] * 15 and len(library.posts) == 1
+    assert reads == ["folders", "ids", "folders"]
+    requests = diagnostics.recent(app.home())[-1]["requests"]
+    assert not requests.get("favorite_membership") and not requests.get("favorites")
+
+
+async def test_unexpected_empty_index_of_large_destination_refreshes_in_bulk(library):
+    library.folders[22].extend(range(1000, 1300))
+    original = library.respond
+    reads = []
+
+    async def lag(req):
+        response = await original(req)
+        if library.posts and req.url.path.endswith("/ids") and req.url.params["media_id"] == "22":
+            reads.append(22)
+            if len(reads) == 1:
+                return httpx.Response(200, json={"code": 0, "data": None})
+        return response
+
+    library.respond = lag
+    view = await library.reviewer(12)
+    await view.open()
+    receipt = await view.execute(list(range(12)))
+    assert receipt["results"] == ["applied"] * 12 and len(library.posts) == 1
+    assert reads == [22, 22]
+    assert not diagnostics.recent(app.home())[-1]["requests"].get("favorite_membership")
+
+
+@pytest.mark.parametrize("phase", ["review", "recheck"])
+async def test_stale_directory_before_writing_does_not_trigger_per_video_reads(library, phase):
+    original = library.respond
+    phases = []
+
+    async def delayed(req):
+        response = await original(req)
+        if req.url.path.endswith("/list-all") and "rid" not in req.url.params and not library.posts:
+            phases.append(stage)
+            if stage == phase and phases.count(stage) == 1:
+                data = response.json()
+                data["data"]["list"][0]["media_count"] = 17
+                return httpx.Response(200, json=data)
+        return response
+
+    library.respond = delayed
+    stage = "review"
+    view = await library.reviewer(12)
+    await view.open()
+    stage = "recheck"
+    receipt = await view.execute(list(range(12)))
+    assert receipt["results"] == ["applied"] * 12
+    assert phases.count(phase) == 2
+    for trace in diagnostics.recent(app.home()):
+        assert not trace.get("requests", {}).get("favorite_membership")
+
+
+@pytest.mark.parametrize("phase", ["review", "recheck", "readback"])
+async def test_one_lagging_index_refreshes_only_that_folder_once(library, phase):
+    original = library.respond
+    reads = []
+    running = "review"
+
+    async def lag(req):
+        response = await original(req)
+        if req.url.path.endswith("/ids"):
+            key = ("readback" if library.posts else running, int(req.url.params["media_id"]))
+            reads.append(key)
+            if key == (phase, 11) and reads.count(key) == 1:
+                if phase == "readback":
+                    # Stale source even though the count matches; replacing membership
+                    # with the requested IDs cannot certify any of those moves.
+                    rows = [library.video(aid) for aid in range(100, 107)]
+                else:
+                    rows = response.json()["data"][:-1]
+                return httpx.Response(200, json={"code": 0, "data": rows})
+        return response
+
+    library.respond = lag
+    view = await library.reviewer(8)
+    await view.open()
+    running = "recheck"
+    receipt = await view.execute(list(range(8)))
+    assert receipt["results"] == ["applied"] * 8 and len(library.posts) == 1
+    assert reads.count((phase, 11)) == 2 and reads.count((phase, 22)) == 1
+    traces = [r for r in diagnostics.recent(app.home()) if r["event"] == "finish"]
+    assert all(not t["requests"].get("favorite_membership") for t in traces)
+    trace = traces[0 if phase == "review" else 1]
+    reason = "index_conflict" if phase == "readback" else "index_incomplete"
+    assert trace["reconciliation"][phase] == {reason: 1, "index_refresh": 1}
+
+
+async def test_repeatedly_truncated_ids_use_complete_pages_once_per_phase(library):
+    library.incomplete = True
+    view = await library.reviewer(12)
+    await view.open()
+    receipt = await view.execute(list(range(12)))
+    assert receipt["results"] == ["applied"] * 12
+    assert len(library.posts) == 1 and library.folders[11] == [112, 113, 114]
+    assert library.calls.count("list") == 6  # two folders × three independent snapshots
+    assert "view" not in library.calls
+    for trace in diagnostics.recent(app.home()):
+        assert not trace.get("requests", {}).get("favorite_membership")
+
+
+async def test_many_persistent_copy_conflicts_need_one_page_not_individual_queries(library):
+    library.keep_source.update(range(100, 111))
+    view = await library.reviewer()
+    await view.open()
+    receipt = await view.execute(list(range(20)))
+    assert receipt["results"] == ["copied"] * 11 + ["applied"] * 4 + ["not_sent"] * 5
+    assert receipt["status"] == "partial" and len(library.posts) == 1
+    trace = diagnostics.recent(app.home())[-1]
+    assert trace["requests"].get("favorite_membership", 0) == 0
+    assert trace["requests"]["favorites"] == 1
+
+
+async def test_post_group_metadata_change_stops_without_individual_lookups(library):
+    original = library.respond
+
+    async def changed(req):
+        if library.posts:
+            library.renamed = True
+        return await original(req)
+
+    library.respond = changed
+    view = await library.reviewer()
+    await view.open()
+    receipt = await view.execute(list(range(20)))
+    assert receipt["results"] == ["uncertain"] * 15 + ["not_sent"] * 5
+    assert len(library.posts) == 1
+    trace = diagnostics.recent(app.home())[-1]
+    assert not trace["requests"].get("favorite_membership")
+    assert trace["reconciliation"]["readback"]["index_conflict"]
+
+
+@pytest.mark.parametrize("first", [100, 111])
+async def test_truncated_source_cannot_hide_a_copy_even_when_it_matches_projection(library, first):
+    original = library.respond
+    library.keep_source.add(114)
+
+    async def omit_tail(req):
+        response = await original(req)
+        if library.posts and req.url.path.endswith("/ids") and req.url.params["media_id"] == "11":
+            return httpx.Response(200, json={"code": 0, "data": response.json()["data"][:-1]})
+        return response
+
+    library.respond = omit_tail
+    view = await library.reviewer()
+    await view.open()
+    receipt = await view.execute(list(range(first - 100, 20)))
+    assert receipt["results"][14:] == ["copied"] + ["not_sent"] * 5
+    assert receipt["status"] == "partial" and len(library.posts) == 1
+    assert 114 in library.folders[11] and 114 in library.folders[22]
+
+
+@pytest.mark.parametrize("hidden", [[], None])
+@pytest.mark.parametrize("with_info", [True, False])
+async def test_matching_truncated_index_and_hidden_page_do_not_prove_removal(
+    library, hidden, with_info
+):
+    library.folders = {11: [100, 101, 102], 12: [115], 22: [130]}
+    library.keep_source.add(102)
+    original = library.respond
+
+    async def hide_retained(req):
+        response = await original(req)
+        if not library.posts or req.url.params.get("media_id") != "11":
+            return response
+        if req.url.path.endswith("/ids"):
+            return httpx.Response(200, json={"code": 0, "data": hidden})
+        if req.url.path.endswith("/list"):
+            data = {"medias": hidden, "has_more": False}
+            if with_info:
+                data["info"] = dict(id=11, mid=20, attr=1, title="11", media_count=1)
+            return httpx.Response(200, json={"code": 0, "data": data})
+        return response
+
+    library.respond = hide_retained
+    changes = [*moves([100, 101, 102]), *moves([115], 12)]
+    Inbox(app.home(), SPACE).submit([Change(**c) for c in changes])
+    view = await favorites.local_reviewer(True, lambda _: True)
+    await view.open()
+    receipt = await view.execute([0, 1, 2, 3])
+    assert receipt["results"] == ["applied", "applied", "copied", "not_sent"]
+    assert len(library.posts) == 1 and library.folders[11] == [102]
+    assert library.calls.count("info") == (0 if with_info else 1)
+
+
 @pytest.mark.parametrize("count", [1, 14])
 async def test_native_move_one_request_per_route_even_for_one_selection(library, count):
     view = await library.reviewer(14)
@@ -682,16 +1008,23 @@ async def test_readback_error_does_not_discard_other_verified_results(library):
     original = library.respond
 
     async def respond(req):
+        # Only this disagreement needs an exact lookup; all eleven siblings
+        # can be verified from complete folder indexes.
+        if library.posts and req.url.path.endswith("/ids") and req.url.params["media_id"] == "22":
+            rows = [library.video(i) for i in (130, 100, 999, *range(102, 112))]
+            return httpx.Response(200, json={"code": 0, "data": rows})
         if library.posts and req.url.params.get("rid") == "101":
             return httpx.Response(200, json={"code": 0, "data": 0})
         return await original(req)
 
     library.respond = respond
-    view = await library.reviewer(3)
+    view = await library.reviewer(12)
     await view.open()
-    receipt = await view.execute([0, 1, 2])
+    receipt = await view.execute(list(range(12)))
     assert receipt["status"] == "uncertain" and receipt["error"] == "BAD_RESPONSE"
-    assert receipt["results"] == ["applied", "uncertain", "applied"] and len(library.posts) == 1
+    assert receipt["results"] == ["applied", "uncertain"] + ["applied"] * 10
+    assert len(library.posts) == 1
+    assert diagnostics.recent(app.home())[-1]["requests"]["favorite_membership"] == 1
 
 
 async def test_cleanup_ten_from_two_folders_preserves_every_other_video(library):

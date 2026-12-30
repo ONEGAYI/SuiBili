@@ -13,14 +13,14 @@ from .favorite_folders import (
     CheckedFolder,
     FolderChange,
     Stale,
-    folder_records,
     parallel,
     require,
 )
 from .favorite_hints import FRESH_SECONDS, RecentFavorites, projection
+from .favorite_reconcile import VideoReads, folder_indexes, readback_indexes, video_page
 from .library import folder_visibility, invalid_candidate
 from .network import Api, Network
-from .network.favorites import Writer
+from .network.favorites import Rejected, Writer
 
 
 async def _inbox():
@@ -77,92 +77,6 @@ def owner(profile):
     return mid
 
 
-@dataclass
-class FolderIndex:
-    name: str
-    attr: int
-    members: set[tuple[int, int]]
-    pages: dict[str, int]
-    video_ids: dict[str, int]
-
-
-async def folder_indexes(api, mid, changes, check, catalog=None):
-    """Compact indexes and expected page counts for fallback invalid-video scans."""
-    folders = {f for c in changes for f in (c.source, c.target) if f is not None}
-    exact = catalog is None and len(folders) + 1 >= len(changes)
-    if exact:
-        # Cleanup must open the source itself before it can ask for video
-        # membership. Avoid requesting pages from a folder that no longer exists.
-        folders = {c.source for c in changes if c.action == "cleanup"}
-        if not folders:
-            return {}, {}
-
-    async def fetch(fid):
-        return await api.get("favorite_ids", media_id=fid, platform="web")
-
-    # A deleted folder has no ID endpoint left to read. A missing key below
-    # means "use an exact lookup"; a present None means "not in the catalog".
-    check()
-    if catalog is None:
-        catalog = await api.get("folders", up_mid=mid)
-    meta = folder_records(catalog, mid, folders)
-    indexes = dict.fromkeys(folders - meta.keys())
-    last_pages = {
-        fid: max(1, (count + 19) // 20)
-        for fid, record in meta.items()
-        if type(count := record.get("media_count")) is int and 0 <= count <= 100_000
-    }
-    if exact:
-        return indexes, last_pages
-    data = await parallel(sorted(meta), fetch, check)
-    for fid, record in meta.items():
-        rows = data[fid].get("medias")
-        count = record.get("media_count")
-        # Only a complete set proves absence. Use the exact per-video query on count drift.
-        if not isinstance(rows, list) or type(count) is not int or len(rows) != count:
-            continue
-        pages, seen, video_ids = {}, set(), {}
-        for pos, row in enumerate(rows):
-            require(isinstance(row, dict))
-            kind, aid = row.get("type"), row.get("id")
-            require(type(kind) is int and type(aid) is int and aid > 0)
-            seen.add((kind, aid))
-            if kind == 2:
-                bv = row.get("bvid") or row.get("bv_id")
-                if isinstance(bv, str):
-                    pages[bv] = pos // 20 + 1
-                    video_ids[bv] = aid
-        if len(seen) == count:
-            indexes[fid] = FolderIndex(record["title"], record["attr"], seen, pages, video_ids)
-    return indexes, last_pages
-
-
-async def membership(api, mid, aid, change, indexes):
-    wanted = {change.source, change.target} - {None}
-    if wanted <= indexes.keys():
-        return {
-            fid: (indexes[fid].name, indexes[fid].attr, (2, aid) in indexes[fid].members)
-            for fid in wanted
-            if indexes[fid] is not None
-        }
-    raw = await api.get("favorite_membership", up_mid=mid, rid=aid, type=2)
-    records = folder_records(raw, mid, wanted)
-    for row in records.values():
-        flag = row.get("fav_state")
-        require(type(flag) is int and flag in (0, 1))
-    return {fid: (r["title"], r["attr"], bool(r["fav_state"])) for fid, r in records.items()}
-
-
-async def _video_page(api, source, pn):
-    data = await api.get("favorites", media_id=source, pn=pn, ps=20, platform="web")
-    rows, more = data.get("medias"), data.get("has_more", False)
-    if rows is None and "medias" in data:
-        rows = []
-    if not isinstance(rows, list) or len(rows) > 20 or type(more) is not bool:
-        raise SuiError("BAD_RESPONSE")
-    return rows, more
-
-
 async def invalid_in_folder(api, source, requested, check, scanned, last_page=None):
     # Without page hints, scan once per folder, not once per invalid video.
     found = {}
@@ -175,7 +89,7 @@ async def invalid_in_folder(api, source, requested, check, scanned, last_page=No
         if (source, page) in scanned:
             rows, more = scanned[source, page]
         else:
-            rows, more = await _video_page(api, source, page)
+            rows, more = await video_page(api, source, page)
             check()
         if rows and any(r.get("bvid") or r.get("bv_id") for r in rows if isinstance(r, dict)):
             require(rows != previous)
@@ -238,7 +152,7 @@ class Checked:
         )
 
 
-async def inspect(api, mid, c, check, indexes, row):
+async def inspect(reads, c, check, row):
     check()
     if row is not None:
         require(row.get("type") == 2)
@@ -255,7 +169,7 @@ async def inspect(api, mid, c, check, indexes, row):
         if c.action == "cleanup":
             return Stale(c, "在来源夹中未找到这条失效收藏")
         try:
-            data = await api.detail(c.bvid, include_cover=True)
+            data = await reads.detail(c.bvid)
         except SuiError as exc:
             if exc.code == "VIDEO_UNAVAILABLE":
                 return Stale(c, "视频已不可用")
@@ -271,7 +185,7 @@ async def inspect(api, mid, c, check, indexes, row):
         and isinstance(name, str)
     )
     check()
-    folders = await membership(api, mid, aid, c, indexes)
+    folders = await reads.membership(aid, c)
     check()
     if not ({c.source, c.target} - {None}) <= folders.keys():
         return Stale(c, "未找到来源或目标收藏夹")
@@ -325,9 +239,10 @@ class Reviewer:
         if self._cancelled.is_set():
             raise SuiError("SESSION_BUSY")
 
-    async def _snapshot(self, api, changes, indexes, last_pages, *, recheck=False):
+    async def _snapshot(self, api, changes, indexes, last_pages, pages, *, recheck=False):
         videos = {}
         needed = []
+        unmapped = {}
         stale = {}
         now = time()
         for c in changes:
@@ -356,16 +271,27 @@ class Reviewer:
                 continue
             if key in self._pages:
                 needed.append((c.source, self._pages[key]))
+            elif idx and c.action != "cleanup" and c.source in last_pages:
+                unmapped.setdefault(c.source, set()).add(c.bvid)
+
+        # Some compact lists contain only numeric IDs. When one pass over
+        # the folder costs fewer calls than individual details, share it.
+        for fid, bvids in unmapped.items():
+            if last_pages[fid] < len(bvids):
+                needed.extend((fid, pn) for pn in range(1, last_pages[fid] + 1))
 
         async def page(key):
-            return await _video_page(api, *key)
+            return await video_page(api, *key)
 
-        pages = await parallel(needed, page, self._check, width=3)
-        for (fid, _), (rows, _) in pages.items():
+        uncached = (key for key in needed if key not in pages)
+        pages.update(await parallel(uncached, page, self._check, width=3))
+        for (fid, pn), (rows, _) in pages.items():
             for row in rows:
                 require(isinstance(row, dict))
                 key = fid, row.get("bvid") or row.get("bv_id")
                 videos[key] = row
+                if key[1] in unmapped.get(fid, ()):
+                    self._pages[key] = pn
                 if not recheck and key in self._pages and (data := projection(row)):
                     self._hints[key] = (now, data)
 
@@ -381,12 +307,12 @@ class Reviewer:
                 self._pages[source, bv] = pn
                 videos[source, bv] = row
 
+        reads = VideoReads(api, self.mid, indexes, single=len(self.plan["changes"]) == 1)
+
         async def read(c):
             if c in stale:
                 return stale[c]
-            item = await inspect(
-                api, self.mid, c, self._check, indexes, videos.get((c.source, c.bvid))
-            )
+            item = await inspect(reads, c, self._check, videos.get((c.source, c.bvid)))
             idx = indexes.get(c.source)
             if (
                 idx
@@ -459,10 +385,16 @@ class Reviewer:
                 )
                 by_change.update(zip(folders, rows, strict=True))
             if videos:
-                indexes, last_pages = await folder_indexes(
-                    self.api, self.mid, videos, self._check, catalog
+                indexes, last_pages, pages = await folder_indexes(
+                    self.api,
+                    self.mid,
+                    videos,
+                    self._check,
+                    catalog,
+                    single=len(changes) == 1,
+                    previews=by_change.values(),
                 )
-                rows = await self._snapshot(self.api, videos, indexes, last_pages)
+                rows = await self._snapshot(self.api, videos, indexes, last_pages, pages)
                 by_change.update(zip(videos, rows, strict=True))
             checked = [by_change[c] for c in changes]
         self._check()
@@ -526,8 +458,10 @@ class Reviewer:
         stale = set()
         if videos:
             changes = [self.checked[i].change for i in videos]
-            indexes, last_pages = await folder_indexes(api, self.mid, changes, self._check, catalog)
-            fresh = await self._snapshot(api, changes, indexes, last_pages, recheck=True)
+            indexes, last_pages, pages = await folder_indexes(
+                api, self.mid, changes, self._check, catalog, single=len(self.checked) == 1
+            )
+            fresh = await self._snapshot(api, changes, indexes, last_pages, pages, recheck=True)
             stale.update(
                 i for i, current in zip(videos, fresh, strict=True) if current != self.checked[i]
             )
@@ -541,7 +475,9 @@ class Reviewer:
                 known_members={fid: idx.members for fid, idx in indexes.items() if idx},
             )
             stale.update(i for i in folders if self.checked[i].change.source in changed)
-        return stale.union(_dependents(self.checked, stale))
+        # Comparison only: a post-write decision always requires a fresh read.
+        baseline = {fid: idx.members for fid, idx in indexes.items() if idx}
+        return stale.union(_dependents(self.checked, stale)), baseline
 
     async def _execute(self, selection):
         if not self.enabled and not (self.plan and self.request_id == self.plan["id"]):
@@ -560,11 +496,11 @@ class Reviewer:
         try:
             with self.lease(self.inbox.space) as (api, post):
                 async with api.pool():
-                    excluded = await self._preflight(api, chosen)
+                    excluded, baseline = await self._preflight(api, chosen)
                     for i in excluded.intersection(chosen):
                         results[i] = "stale"
                     eligible = [i for i in chosen if i not in excluded]
-                    await self._apply(api, post, eligible, results)
+                    await self._apply(api, post, eligible, results, baseline)
                     if "uncertain" in results:
                         folders = any(isinstance(self.checked[i], CheckedFolder) for i in eligible)
                         final = "partial" if folders and "applied" in results else "uncertain"
@@ -591,7 +527,7 @@ class Reviewer:
                 final = "stale" if error in ("INVALID_REQUEST", "SESSION_BUSY") else "failed"
         return self.inbox.advance(self.plan, "running", final, results, error)
 
-    async def _apply(self, api, post, chosen, results):
+    async def _apply(self, api, post, chosen, results, baseline):
         # Resolve video memberships first, then rename, then remove whole
         # folders. No failed route can silently discard the next route's source.
         groups = {}
@@ -607,6 +543,7 @@ class Reviewer:
 
         delta = {}
         removed = {}
+        incoming, outgoing = {}, {}
         # Delay a destructive route only when another selected action still
         # needs the very same membership. Keep unrelated requests in order.
         copies = {
@@ -624,7 +561,7 @@ class Reviewer:
         video_routes = sorted(groups.values(), key=after_copy)
         for group in video_routes:
             items = [self.checked[i] for i in group]
-            await self._write(api, post, group, results, items)
+            await self._write(api, post, group, results, items, before=baseline)
             if any(results[i] != "applied" for i in group):
                 return
             for item in items:
@@ -632,8 +569,16 @@ class Reviewer:
                 if c.action in ("move", "remove", "cleanup"):
                     delta[c.source] = delta.get(c.source, 0) - 1
                     removed.setdefault(c.source, set()).add(item.aid)
+                    if c.source in baseline:
+                        baseline[c.source].discard((2, item.aid))
+                    if item.cover_key:
+                        outgoing.setdefault(c.source, set()).add(item.cover_key)
                 if c.target is not None:
                     delta[c.target] = delta.get(c.target, 0) + 1
+                    if c.target in baseline:
+                        baseline[c.target].add((2, item.aid))
+                    if item.cover_key:
+                        incoming.setdefault(c.target, set()).add(item.cover_key)
 
         def after_moves(i):
             item = self.checked[i]
@@ -641,7 +586,13 @@ class Reviewer:
             folder = replace(item.folder, count=item.folder.count + delta.get(fid, 0))
             gone = removed.get(fid, set())
             members = tuple(m for m in item.members if m.kind != 2 or m.rid not in gone)
-            return replace(item, folder=folder, members=members)
+            return replace(
+                item,
+                folder=folder,
+                members=members,
+                incoming=frozenset(incoming.get(fid, ())),
+                outgoing=frozenset(outgoing.get(fid, ())),
+            )
 
         for i in renames:
             await self._write(api, post, [i], results, [after_moves(i)])
@@ -657,15 +608,17 @@ class Reviewer:
             if deletes:
                 await self._write(api, post, deletes, results, items)
 
-    async def _write(self, api, post, group, results, items):
+    async def _write(self, api, post, group, results, items, *, before=None):
         diagnostics.begin_group()
         c = items[0].change
         folders = isinstance(items[0], CheckedFolder)
         if folders and c.action == "rename_folder":
             self._check()
-            if not await favorite_folders.verify_rename(api, self.mid, items[0]):
+            fresh = await favorite_folders.prepare_rename(api, self.mid, items[0])
+            if fresh is None:
                 results[group[0]] = "stale"
                 return
+            items = [fresh]
         self._check()
         for i in group:
             results[i] = "uncertain"
@@ -680,7 +633,12 @@ class Reviewer:
                     self.mid, [r.aid for r in items], c.source, c.target, move=c.action == "move"
                 )
         except SuiError as exc:
-            if exc.code not in {"BAD_RESPONSE", "NETWORK_TIMEOUT", "NETWORK_ERROR", "HTTP_ERROR"}:
+            if isinstance(exc, Rejected) or exc.code not in {
+                "BAD_RESPONSE",
+                "NETWORK_TIMEOUT",
+                "NETWORK_ERROR",
+                "HTTP_ERROR",
+            }:
                 raise
             # The server may already have committed. Reconcile via GET, never replay a POST.
             lost_ack = exc
@@ -695,32 +653,41 @@ class Reviewer:
                 raise lost_ack
             self.inbox.advance(self.plan, "running", "running", results)
             return
-        try:
-            indexes, _ = await folder_indexes(api, self.mid, [r.change for r in items], self._check)
-        except SuiError as exc:
-            if exc.code != "BAD_RESPONSE":
-                raise
-            # An unreadable compact index is not evidence that a video is absent.
-            indexes = {}
+        # Each POST must be confirmed before sending the next one. When
+        # that POST has just one resource, one direct read covers both
+        # folders and their metadata, which /ids alone does not include.
+        single = len(items) == 1
+        indexes = {}
+        if not single:
+            indexes = await readback_indexes(api, self.mid, items, self._check, before)
+        reads = VideoReads(api, self.mid, indexes, single=single)
 
-        async def verify(i):
+        def record(i, actual):
             item = self.checked[i]
             # Copy retains the source; a native move must change both memberships.
             expected = {
                 fid: (title, attr, fid == c.target or c.action == "copy")
                 for fid, (title, attr, _) in item.folders.items()
             }
-            actual = await membership(api, self.mid, item.aid, c, indexes)
-            if actual != expected and expected.keys() <= indexes.keys():
-                # A folder index can lag the write. Only recheck conflicting rows.
-                self._check()
-                actual = await membership(api, self.mid, item.aid, c, {})
             if actual == expected:
                 results[i] = "applied"
             elif c.action == "move" and actual == {**expected, c.source: item.folders[c.source]}:
                 results[i] = "copied"
 
-        await parallel(group, verify, self._check)
+        # Preserve all already established outcomes even when the first
+        # wave of residual lookups fails or is rate-limited.
+        residual = []
+        for i in group:
+            actual = reads.observed(self.checked[i].aid, c)
+            if actual is None:
+                residual.append(i)
+            else:
+                record(i, actual)
+
+        async def verify(i):
+            record(i, await reads.membership(self.checked[i].aid, c))
+
+        await parallel(residual, verify, self._check)
         if lost_ack and "uncertain" in results:
             raise lost_ack
         self.inbox.advance(self.plan, "running", "running", results)

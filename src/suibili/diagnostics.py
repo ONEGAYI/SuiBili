@@ -171,6 +171,7 @@ class _Call:
 class _Review:
     plan: str
     requests: Counter = field(default_factory=Counter)
+    reconciliation: dict[str, Counter] = field(default_factory=dict)
     writes_started: int = 0
     reading_back: bool = False
     last: _Call | None = None
@@ -249,6 +250,8 @@ class _Trace:
                     requests=dict(review.requests),
                     writes_started=review.writes_started,
                 )
+                if review.reconciliation:
+                    row["reconciliation"] = review.reconciliation
             if review.window:
                 row["window"] = review.window
             call = review.last if code == "OK" else review.failures.get(code)
@@ -374,6 +377,31 @@ _WRITES = {
 }
 
 
+_CHECKS = frozenset(
+    """
+    index_incomplete index_conflict index_missing index_refresh exact_fallback
+    rename_owner rename_title rename_attr rename_intro rename_cover rename_count
+    rename_type rename_lag rename_missing
+    """.split()
+)
+
+
+def _read_phase(trace: _Trace, review: _Review) -> str:
+    if review.reading_back:
+        return "readback"
+    return "recheck" if trace.operation == "review_execute" else "review"
+
+
+def reconcile(code: str, count: int = 1) -> None:
+    """Count decisions separately from HTTP calls. Never log the compared values."""
+    trace = _current.get()
+    if not trace or not (review := trace.review):
+        return
+    if code in _CHECKS and type(count) is int and count > 0:
+        phase = _read_phase(trace, review)
+        review.reconciliation.setdefault(phase, Counter())[code] += count
+
+
 @contextmanager
 def endpoint(name: str) -> Iterator[None]:
     """Keep response and envelope together even when sibling requests finish later."""
@@ -383,14 +411,7 @@ def endpoint(name: str) -> Iterator[None]:
         yield
         return
     write = name in _WRITES
-    if write:
-        phase = "write"
-    elif review.reading_back:
-        phase = "readback"
-    elif trace.operation == "review_execute":
-        phase = "recheck"
-    else:
-        phase = "review"
+    phase = "write" if write else _read_phase(trace, review)
     call = _Call(name, (_WRITES if write else _READS)[name], phase, "POST" if write else "GET")
     token = _call.set(call)
     try:

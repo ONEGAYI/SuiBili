@@ -125,7 +125,8 @@ def _grant(scope: str) -> None:
 
 
 def _library_grants() -> frozenset[str]:
-    return PERSONAL.intersection(mcp_access.effective()) if diagnostics.is_mcp() else PERSONAL
+    scopes = PERSONAL | {"favorite_proposals"}
+    return scopes.intersection(mcp_access.effective()) if diagnostics.is_mcp() else scopes
 
 
 def _optional_asr(enabled: bool, provider: str | None) -> asr.AsrConfig | None:
@@ -154,6 +155,17 @@ async def _content(account: bool) -> ReadingApi:
     return Api(Network(), cookies, on_expired=auth.expire_if_current)
 
 
+async def _favorite_hints(recent: RecentFavorites | None, auth: Session, ticket: str):
+    if recent is None or not _permitted("favorite_proposals"):
+        return None
+    try:
+        space = await auth.note_space(expected_ticket=ticket)
+    except SuiError:
+        # A legacy/unbound session may read its list without a proposal partition.
+        return None
+    return partial(recent.remember, space)
+
+
 @public
 async def list_videos(
     *,
@@ -180,21 +192,16 @@ async def list_videos(
         else None
     )
     remember = None
-    if recent and source == "favorites" and target is not None and _permitted("favorite_proposals"):
-        try:
-            space = await auth.note_space(expected_ticket=cookies["SESSDATA"])
-        except SuiError:
-            # A legacy/unbound session may read its list without a proposal partition.
-            pass
-        else:
-            remember = partial(recent.remember, space, target)
+    if source == "favorites" and target is not None:
+        if collect := await _favorite_hints(recent, auth, cookies["SESSDATA"]):
+            remember = partial(collect, target)
 
     api = Api(Network(), cookies, on_expired=auth.expire_if_current)
     # Reuse one transport across upstream pages. A directory continuation
     # already in memory should need no transport at all.
     if searches:
         searches.bind(cookies["SESSDATA"], _library_grants())
-    with searches.reading(source) if searches else nullcontext() as cache:
+    with searches.reading(source, recent) if searches else nullcontext() as cache:
         async with nullcontext() if directory and directory.rows else api.pool():
             result = await library.list_videos(
                 api,
@@ -223,21 +230,22 @@ class Timelines:
     def __init__(self):
         self.subtitles = {}
         self.danmaku = {}
+        self.comments = {}
         self._private = {}
         self._marker = None
 
-    def for_login(self, ticket: str) -> dict:
-        scope = PrivateCursors(ticket, "subtitle-continuation")
+    def for_login(self, ticket: str, kind: str = "subtitles") -> dict:
+        scope = PrivateCursors(ticket, "reading-continuation")
         if self._marker:
             try:
                 scope.open(self._marker)
             except SuiError:
                 pass
             else:
-                return self._private
-        self._marker = scope.seal("subtitles")
+                return self._private.setdefault(kind, {})
+        self._marker = scope.seal("reading")
         self._private = {}
-        return self._private
+        return self._private.setdefault(kind, {})
 
 
 @public
@@ -271,6 +279,7 @@ async def discover(
     limit: int = 10,
     cursor: str | None = None,
     searches: SearchSession | None = None,
+    recent: RecentFavorites | None = None,
     **filters,
 ) -> Result:
     from . import explore
@@ -286,6 +295,7 @@ async def discover(
                 uid=uid,
                 limit=limit,
                 cursor=cursor,
+                cache=searches.discovery if searches else None,
             )
         return _search_result(result)
     if source is not None or uid is not None or type(limit) is not int or limit < 1:
@@ -297,6 +307,7 @@ async def discover(
     network = Network()
     anonymous = Api(network)
     private = None
+    remember = None
     login_error = "LOGIN_REQUIRED"
     flow = state.public
     if requested:
@@ -310,6 +321,8 @@ async def discover(
             else:
                 ticket = cookies["SESSDATA"]
                 private = Api(network, cookies, on_expired=auth.expire_if_current)
+                if "favorites" in allowed:
+                    remember = await _favorite_hints(recent, auth, ticket)
         state.bind(ticket, grants)
         if private is None and len(requested) == len(q.scopes):
             raise SuiError(login_error if allowed else "ACCESS_DENIED")
@@ -322,8 +335,8 @@ async def discover(
             raise SuiError("ACCESS_DENIED")
         if private is None:
             raise SuiError(login_error)
-        with state.reading(scope) as cache:
-            return await personal.fetch(private, q, scope, position, cache)
+        with state.reading(scope, recent) as cache:
+            return await personal.fetch(private, q, scope, position, cache, remember=remember)
 
     async with network.pool():
         result = await flow.run(q, fetch, limit=limit, cursor=cursor)
@@ -331,20 +344,31 @@ async def discover(
 
 
 @public
-async def search_uploaders(*, query: str, limit: int = 10, cursor: str | None = None) -> Result:
+async def search_uploaders(
+    *, query: str, limit: int = 10, cursor: str | None = None, cache: dict | None = None
+) -> Result:
     from .explore import native
 
     api = Api(Network())
     async with api.pool():
-        result = await native.uploaders(api, query=query, limit=limit, cursor=cursor)
+        result = await native.uploaders(api, query=query, limit=limit, cursor=cursor, cache=cache)
     return _search_result(result)
 
 
 @public
-async def comments(url: str, *, account: bool = False, **filters) -> Result:
+async def comments(
+    url: str, *, account: bool = False, timelines: Timelines | None = None, **filters
+) -> Result:
     from . import explore
 
-    return await explore.comments(await _content(account), url, **filters)
+    if account and timelines is not None:
+        auth, cookies = await _access("content")
+        api = Api(Network(), cookies, on_expired=auth.expire_if_current)
+        cache = timelines.for_login(cookies["SESSDATA"], "comments")
+    else:
+        api = await _content(account)
+        cache = timelines.comments if timelines is not None else None
+    return await explore.comments(api, url, cache=cache, **filters)
 
 
 @public

@@ -1,5 +1,6 @@
 """The model receives a numbered JPEG and its manifest through MCP, not a path."""
 
+import asyncio
 import base64
 from io import BytesIO
 from unittest.mock import AsyncMock
@@ -8,8 +9,8 @@ import httpx
 import pytest
 from mcp.types import CallToolResult
 
-from suibili import app, mcp_access, server
-from suibili.contracts import ReadingApi
+from suibili import app, cover_links, mcp_access, server
+from suibili.contracts import ReadingApi, SuiError
 from suibili.cover_links import CoverLinks
 from suibili.covers import render
 from suibili.network import Api, Network
@@ -99,6 +100,38 @@ async def test_single_cover_is_larger_and_uses_prior_link(service):
     assert picture(reply).size == (960, 540)
 
 
+async def test_session_cache_separates_renditions_and_still_requires_media_permission(service):
+    mcp, calls = service
+    for _ in range(2):
+        assert picture(await covers(mcp, BV[:1] * 2)).size == (670, 232)
+        assert picture(await covers(mcp, BV[:1])).size == (960, 540)
+    denied = await covers(mcp, BV[:1], scopes=())
+    assert denied.structuredContent == {"error": "ACCESS_DENIED"}
+    assert len(calls) == 3  # Anonymous detail, thumbnail, large.
+    assert "@320w_180h_1c" in calls[1].url.path and "@960w" in calls[2].url.path
+    await covers(server.make_server(), BV[:1])
+    assert len(calls) == 5  # A different server needs its own detail and image.
+
+
+async def test_updated_or_missing_link_takes_priority_over_cached_image():
+    from PIL import Image
+
+    links = CoverLinks()
+    api = AsyncMock(spec=ReadingApi)
+    api.cover.side_effect = [jpeg("red"), jpeg("blue")]
+    for number, channel in [(1, 0), (2, 2)]:
+        links.remember({"bvid": BV[0], "cover_url": url(number)})
+        result = await render(api, BV[:1], links)
+        with Image.open(BytesIO(result["jpeg"])) as image:
+            assert image.getpixel((160, 90))[channel] > 220
+    missing = {"bvid": BV[0], "cover_url": None}
+    links.remember(missing)
+    api.detail.return_value = missing
+    result = await render(api, BV[:1], links)
+    assert "jpeg" not in result and result["items"][0]["status"] == "unavailable"
+    api.detail.assert_awaited_once_with(BV[0])
+
+
 async def test_repeated_image_reads_do_not_renew_metadata(service, monkeypatch):
     mcp, calls = service
     for now in (0, 240, 301):
@@ -107,6 +140,8 @@ async def test_repeated_image_reads_do_not_renew_metadata(service, monkeypatch):
         assert reply.structuredContent["items"][0]["status"] == "ok"
     # Expiry is measured from metadata, regardless of successful or failed image reads.
     assert [r.url.params["bvid"] for r in calls if r.url.host == "api.bilibili.com"] == BV[:2] * 2
+    # Reuse the valid thumbnail at t=240 but retry the failed one on every call.
+    assert len([r for r in calls if r.url.host == "i0.hdslb.com"]) == 5
 
 
 def test_explicitly_missing_link_invalidates_cached_url():
@@ -114,6 +149,48 @@ def test_explicitly_missing_link_invalidates_cached_url():
     links.remember({"bvid": BV[0], "cover_url": url(1)})
     links.remember({"items": [{"bvid": BV[0], "cover_url": None}]})
     assert links.get(BV[0]) is None
+
+
+def test_cached_page_keeps_original_age_and_cannot_reinstate_replaced_or_missing_links(monkeypatch):
+    now = 240
+    monkeypatch.setattr(cover_links, "monotonic", lambda: now)
+    links = CoverLinks()
+    links.remember({"bvid": BV[0], "cover_url": url(5)})
+    links.remember({"bvid": BV[1], "cover_url": None})
+    page = [{"bvid": bv, "cover_url": url(1)} for bv in BV[:3]]
+    result = links.remember({"items": [cover_links.observed(row, 0) for row in page]})
+    assert result == {"items": page}
+    assert [links.get(bv) for bv in BV[:3]] == [url(5), None, url(1)]
+    now = 300
+    assert [links.get(bv) for bv in BV[:3]] == [url(5), None, None]
+
+
+def test_older_page_cannot_restore_a_cleared_cover_after_eviction(monkeypatch):
+    monkeypatch.setattr(cover_links, "monotonic", lambda: 240)
+    links = CoverLinks()
+    old = cover_links.observed({"bvid": BV[0], "cover_url": url(1)}, 100)
+    links.remember({"bvid": BV[0], "cover_url": None})
+    links.remember({"items": [{"bvid": f"BV{i:010}", "cover_url": None} for i in range(2, 130)]})
+    links.remember({"items": [old]})
+    assert links.get(BV[0]) is None
+
+
+def test_unrelated_missing_covers_do_not_displace_existing_links():
+    links = CoverLinks()
+    links.remember({"bvid": BV[0], "cover_url": url(1)})
+    links.remember({"items": [{"bvid": f"BV{i:010}", "cover_url": None} for i in range(2, 130)]})
+    assert links.get(BV[0]) == url(1)
+
+
+def test_replayed_list_retains_newer_link_for_its_own_video_when_cache_is_full(monkeypatch):
+    monkeypatch.setattr(cover_links, "monotonic", lambda: 240)
+    links = CoverLinks()
+    links.remember({"bvid": BV[0], "cover_url": url(2)})
+    links.remember({"bvid": BV[1], "cover_url": url(3)})
+    stale = cover_links.observed({"bvid": BV[0], "cover_url": url(1)}, 100)
+    others = [{"bvid": f"BV{i:010}", "cover_url": url(i)} for i in range(3, 130)]
+    links.remember({"items": [stale, *others]})
+    assert links.get(BV[0]) == url(2)
 
 
 async def test_render_only_needs_reading_api_and_fetches_duplicate_once():
@@ -125,6 +202,73 @@ async def test_render_only_needs_reading_api_and_fetches_duplicate_once():
     api.cover.assert_awaited_once_with("i0/" + f"{1:040d}.jpg", large=False)
     assert [item["index"] for item in result["items"]] == [1, 2]
     assert all(item["status"] == "ok" for item in result["items"])
+
+
+@pytest.fixture
+def shared_cover_api():
+    api = AsyncMock(spec=ReadingApi)
+
+    async def detail(bv):
+        await asyncio.sleep(0)
+        return {"bvid": bv, "cover_url": url(1)}
+
+    async def cover(key, *, large):
+        await asyncio.sleep(0)  # Overlap readers of the same pending download.
+        return jpeg("red")
+
+    api.detail.side_effect = detail
+    api.cover.side_effect = cover
+    return api
+
+
+async def test_one_shared_cover_for_distinct_videos_across_sheets(shared_cover_api):
+    from PIL import Image
+
+    api = shared_cover_api
+    links = CoverLinks()
+    links.remember({"items": [{"bvid": bv, "cover_url": url(1)} for bv in BV[:8]]})
+    result = await render(api, BV, links)
+    assert api.detail.await_count == 2
+    assert api.cover.await_count == 1
+    assert result["items"] == [
+        {"index": i, "bvid": bv, "cover_url": url(1), "status": "ok"} for i, bv in enumerate(BV, 1)
+    ]
+    assert result["sheets"] == [{"first": 1, "last": 9}, {"first": 10, "last": 10}]
+    assert len(result["jpegs"]) == 2
+    for data in result["jpegs"]:
+        with Image.open(BytesIO(data)) as image:
+            assert image.getpixel((160, 90))[0] > 220
+
+
+async def test_overlapping_calls_in_one_session_share_pending_details_and_cover(shared_cover_api):
+    links = CoverLinks()
+    api = shared_cover_api
+    results = await asyncio.gather(render(api, BV[:1], links), render(api, BV[:1], links))
+    assert [r["items"][0]["status"] for r in results] == ["ok", "ok"]
+    assert (api.detail.await_count, api.cover.await_count) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (None, "unavailable"),
+        (b"html", "unavailable"),
+        (SuiError("NETWORK_ERROR"), "NETWORK_ERROR"),
+        (SuiError("RATE_LIMITED"), "RATE_LIMITED"),
+    ],
+)
+async def test_failed_shared_cover_retries_only_on_next_call(failure, status):
+    api = AsyncMock(spec=ReadingApi)
+    links = CoverLinks()
+    links.remember({"items": [{"bvid": bv, "cover_url": url(1)} for bv in BV]})
+    api.cover.side_effect = [failure, jpeg("blue")]
+    first = await render(api, BV, links)
+    assert api.cover.await_count == 1 and "jpegs" not in first
+    assert [row["status"] for row in first["items"]] == [status] * len(BV)
+    for _ in range(2):
+        result = await render(api, BV, links)
+        assert all(row["status"] == "ok" for row in result["items"])
+    assert api.cover.await_count == 2 and not api.detail.await_count
 
 
 async def test_static_cover_port_is_anonymous_even_for_an_authenticated_api():
@@ -227,8 +371,6 @@ async def test_cover_page_without_any_usable_images_does_not_shift_later_numbers
 
 
 async def test_cover_limit_stops_network_across_sheets():
-    from suibili.contracts import SuiError
-
     api = AsyncMock(spec=ReadingApi)
     api.detail.side_effect = SuiError("RATE_LIMITED")
     data = await render(api, [f"BV{i:010}" for i in range(103)], CoverLinks())
@@ -255,3 +397,37 @@ async def test_covers_for_one_large_list_never_refetch_known_metadata():
     assert result["sheets"][-1] == {"first": 154, "last": 161}
     assert api.detail.await_count == 1
     api.detail.assert_awaited_once_with(rows[0]["bvid"])
+
+
+@pytest.mark.parametrize("known", [0, 32])
+async def test_repeated_batch_preserves_fallback_and_previously_known_links(known):
+    ids = [f"BV{i:010}" for i in range(161)]
+    links = CoverLinks()
+    if known:
+        # An older list contains some of this request's BVs, plus unrelated rows.
+        initial = ids[:known] + [f"BV{i:010}" for i in range(200, 296)]
+        links.remember({"items": [{"bvid": bv, "cover_url": url(1)} for bv in initial]})
+    api = AsyncMock(spec=ReadingApi)
+    api.detail.side_effect = lambda bv: {"bvid": bv, "cover_url": url(1)}
+    api.cover.return_value = jpeg("blue")
+    await render(api, ids, links)
+    assert api.detail.await_count == 161 - known
+    api.detail.reset_mock()
+    await render(api, ids, links)
+    assert api.detail.await_count == 0 and api.cover.await_count == 1
+
+
+async def test_cross_sheet_alias_and_repeated_batch_under_image_cache_pressure():
+    # The batch is one image larger than the session cache. The last video
+    # reuses the first one's thumbnail after the cached copy was evicted.
+    rows = [{"bvid": f"BV{i:010}", "cover_url": url(i % 129)} for i in range(130)]
+    links = CoverLinks()
+    links.remember({"items": rows})
+    api = AsyncMock(spec=ReadingApi)
+    api.cover.return_value = jpeg("red")
+    for expected_downloads in (129, 1):
+        api.cover.reset_mock()
+        result = await render(api, [row["bvid"] for row in rows], links)
+        assert api.cover.await_count == expected_downloads
+        assert result["sheets"][-1] == {"first": 127, "last": 130}
+        assert all(row["status"] == "ok" for row in result["items"])

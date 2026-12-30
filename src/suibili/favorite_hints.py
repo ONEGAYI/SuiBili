@@ -1,5 +1,6 @@
 """In-memory directory pagination and video presentation data for local review."""
 
+import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from time import time
@@ -24,11 +25,15 @@ def projection(row):
     owner = row.get("upper") or row.get("owner") or {}
     if (
         type(aid) is not int
-        or aid <= 0
+        or not 0 < aid < 2**63
+        or not isinstance(bv, str)
+        or not re.fullmatch(r"BV[A-Za-z0-9]{10}", bv)
+        or type(row.get("type")) is not int
         or row.get("type") != 2
         or not isinstance(row.get("title"), str)
         or not row["title"].strip()
         or not isinstance(owner, dict)
+        or not isinstance(owner.get("name") or "", str)
     ):
         return None
     return dict(
@@ -37,10 +42,28 @@ def projection(row):
         type=2,
         title=row["title"],
         upper={"name": owner.get("name") or ""},
-        attr=row.get("attr"),
-        duration=row.get("duration"),
+        attr=row["attr"] if type(row.get("attr")) is int else None,
+        duration=row["duration"] if type(row.get("duration")) is int else None,
         cover=cover_url(row.get("cover") or row.get("pic")),
     )
+
+
+class SavedHint(dict):
+    """List continuations use the original read time, not the time of delivery."""
+
+    __slots__ = ("fetched",)
+
+    def __init__(self, row, card):
+        # Non-videos keep their slot, but cannot become hints for the desk.
+        super().__init__(
+            projection(row)
+            or {
+                "bvid": card["bvid"],
+                "title": card["title"],
+                "id": row["id"] if type(row.get("id")) is int else None,
+            }
+        )
+        self.fetched = time()
 
 
 class RecentFavorites:
@@ -49,6 +72,10 @@ class RecentFavorites:
     def __init__(self):
         self._space = None
         self._items = OrderedDict()
+        self.directory = None
+
+    def clear(self):
+        self._items.clear()
         self.directory = None
 
     def directory_for(self, cursor):
@@ -67,12 +94,15 @@ class RecentFavorites:
             if not isinstance(bv, str):
                 continue
             key = folder, bv
+            fetched = row.fetched if isinstance(row, SavedHint) else now
+            if key in self._items and self._items[key][0] > fetched:
+                continue
             self._items.pop(key, None)
             data = projection(row)
             if not data:
                 continue
             data["page"] = (offset + i) // 20 + 1
-            self._items[key] = (now, data)
+            self._items[key] = (fetched, data)
             if len(self._items) > 4096:
                 self._items.popitem(last=False)
 

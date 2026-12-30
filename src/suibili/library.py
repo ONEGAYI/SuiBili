@@ -1,11 +1,12 @@
 """Read personal feeds on demand. Only projected rows may be reused in the same login."""
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .contracts import ReadingApi, SuiError
-from .cover_links import cover_key, cover_url
-from .favorite_hints import Directory
+from .cover_links import cover_key, cover_url, observed
+from .favorite_hints import Directory, SavedHint
 
 if TYPE_CHECKING:
     from .explore.personal import LibraryCache
@@ -220,6 +221,23 @@ async def collection_page(
     return rows, page * size if has_more else None, data.get("info")
 
 
+@dataclass
+class CollectionListing:
+    """A split upstream page, including non-video slots omitted by search."""
+
+    size: int
+    more: bool
+    items: list[dict]
+    hints: list[dict] | None
+
+    @classmethod
+    def capture(cls, size: int, more: bool, cards: list[dict], rows: list[dict], with_hints: bool):
+        hints = None
+        if with_hints:
+            hints = [SavedHint(row, card) for row, card in zip(rows, cards, strict=True)]
+        return cls(size, more, cards, hints)
+
+
 async def _collection(
     api: ReadingApi,
     target: int,
@@ -230,21 +248,35 @@ async def _collection(
 ) -> tuple[list[dict], str | None]:
     prefix = f"favorites:{target}"
     size, page, skip = _collection_position(cursor, prefix, limit)
-    rows, following, info = await collection_page(api, target, size, page)
-    if skip and skip >= len(rows):
-        raise SuiError("INVALID_CURSOR")
     start = (page - 1) * size
-    if cache is not None:
-        # Keep a projection of the whole fetched page, not just its visible slice.
-        cache.remember_folder(target, start, rows, following, info)
-    shown = rows[skip : skip + limit]
-    items = [dict(video_item(row), invalid_candidate=invalid_candidate(row)) for row in shown]
-    if remember and shown:
-        remember(shown, start + skip)
+    end = skip + limit
+    cached = None
+    if cache is not None and skip:
+        cached = cache.listing(target, start, size, with_hints=remember is not None)
+    if cached is not None:
+        listing, fetched = cached
+        cards, more, rows = listing.items, listing.more, listing.hints
+        if skip >= len(cards):
+            raise SuiError("INVALID_CURSOR")
+        items = [observed(card, fetched) for card in cards[skip:end]]
+    else:
+        rows, following, info = await collection_page(api, target, size, page)
+        if skip and skip >= len(rows):
+            raise SuiError("INVALID_CURSOR")
+        more = following is not None
+        cards = [dict(video_item(row), invalid_candidate=invalid_candidate(row)) for row in rows]
+        if cache is not None:
+            listing = None
+            if end < len(rows):
+                listing = CollectionListing.capture(size, more, cards, rows, remember is not None)
+            cache.remember_folder(target, start, rows, following, info, listing=listing)
+        items = [card.copy() for card in cards[skip:end]]
+    if remember and rows:
+        remember(rows[skip:end], start + skip)
     token = None
-    if skip + len(shown) < len(rows):
-        token = f"{prefix}:{size}:{page}:{skip + len(shown)}"
-    elif following is not None:
+    if end < len(cards):
+        token = f"{prefix}:{size}:{page}:{end}"
+    elif more:
         token = f"{prefix}:{size}:{page + 1}"
     return items, token
 
@@ -288,7 +320,11 @@ async def _local_page(
     else:
         snapshot = cache.find(source) if cache is not None and cursor else None
         if snapshot is not None:
-            rows, project = snapshot.items, _brief_video
+            rows = snapshot.items
+
+            def project(row):
+                return observed(_brief_video(row), snapshot.fetched)
+
         else:
             rows = await watch_later(api)
             if cache is not None:

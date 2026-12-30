@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from . import diagnostics
 from .contracts import SuiError
 from .cover_links import cover_key
 from .library import folder_visibility, invalid_candidate
@@ -43,8 +44,10 @@ class FolderChange(BaseModel):
         return self
 
 
-def require(condition):
+def require(condition, diagnostic: str | None = None):
     if not condition:
+        if diagnostic:
+            diagnostics.reconcile(diagnostic)
         raise SuiError("INVALID_REQUEST")
 
 
@@ -73,7 +76,7 @@ class Stale:
         )
 
 
-def folder_records(raw, mid, wanted):
+def folder_records(raw, mid, wanted, *, renames=()):
     records = {}
     require(isinstance(raw.get("list"), list))
     for row in raw["list"]:
@@ -81,9 +84,16 @@ def folder_records(raw, mid, wanted):
         folder = row["id"]
         if folder not in wanted:
             continue
-        require(type(row.get("mid")) is int and row["mid"] == mid and folder not in records)
-        require(isinstance(row.get("title"), str) and row["title"].strip())
-        require(folder_visibility(row.get("attr")) is not None)
+        rename = folder in renames
+        require(folder not in records)
+        require(
+            type(row.get("mid")) is int and row["mid"] == mid, "rename_owner" if rename else None
+        )
+        require(
+            isinstance(row.get("title"), str) and row["title"].strip(),
+            "rename_title" if rename else None,
+        )
+        require(folder_visibility(row.get("attr")) is not None, "rename_attr" if rename else None)
         records[folder] = row
     return records
 
@@ -154,6 +164,9 @@ class CheckedFolder:
     change: FolderChange
     folder: Folder
     members: tuple[Member, ...] = ()
+    # Archive cover keys of memberships verified in this execution, never draft inputs.
+    incoming: frozenset[str] = frozenset()
+    outgoing: frozenset[str] = frozenset()
 
     def identity(self):
         # Order, image links and durations do not change which resources get removed.
@@ -193,39 +206,68 @@ def _folder(row):
     return Folder(row["title"], row["attr"], count)
 
 
-async def _catalog(api, mid, changes, check, catalog=None):
+def _form_fields(row):
+    fields = {key: row[key] for key in ("intro", "cover") if isinstance(row.get(key), str)}
+    kind = row.get("cover_type")
+    if type(kind) is int and kind >= 0:
+        fields["cover_type"] = kind
+    return fields
+
+
+def _edit_form(row, *, preview=False) -> Folder | None:
+    fields = _form_fields(row)
+    if preview:
+        # Sparse directory rows must be completed from the detail endpoint, not defaults.
+        if len(fields) < 3:
+            return None
+    else:
+        require("intro" in fields, "rename_intro")
+        require("cover" in fields, "rename_cover")
+        require(row.get("cover_type") is None or "cover_type" in fields, "rename_type")
+    return replace(_folder(row), **fields)
+
+
+async def _catalog(api, mid, changes, check, catalog=None, *, preview=False):
     check()
     raw = catalog if catalog is not None else await api.get("folders", up_mid=mid)
     check()
-    records = folder_records(raw, mid, {c.source for c in changes})
+    records = folder_records(
+        raw, mid, {c.source for c in changes}, renames={c.source for c in changes if c.new_title}
+    )
     taken = {r["title"].strip().casefold() for r in raw["list"] if isinstance(r.get("title"), str)}
     result = {}
     for c in changes:
         row = records.get(c.source)
         if row is None:
+            if c.new_title:
+                diagnostics.reconcile("rename_missing")
             value = Stale(c, "未找到这个收藏夹")
         elif not row["attr"] & 2 or row.get("is_kid_playlist"):
+            if c.new_title:
+                diagnostics.reconcile("rename_attr")
             value = Stale(c, "默认收藏夹或宝贝片单不能这样修改")
         elif c.new_title and c.new_title.casefold() in taken:
+            diagnostics.reconcile("rename_title")
             message = "已是这个名称" if c.new_title == row["title"] else "新名称已被占用"
             value = Stale(c, message, CheckedFolder(c, _folder(row)))
+        elif preview and c.new_title and (form := _edit_form(row, preview=True)):
+            value = CheckedFolder(c, form)
         else:
             value = _folder(row)
         result[c.source] = value
-    return result
+    return result, records
 
 
 async def _detail(api, mid, fid):
     info = await api.get("folder_info", media_id=fid)
-    row = folder_records({"list": [info]}, mid, {fid}).get(fid)
-    if not row or not row["attr"] & 2 or row.get("is_kid_playlist"):
+    row = folder_records({"list": [info]}, mid, {fid}, renames={fid}).get(fid)
+    if not row:
+        diagnostics.reconcile("rename_missing")
         return None
-    folder = _folder(row)
-    # The edit form replaces all four fields. Never invent defaults for missing metadata.
-    require(isinstance(info.get("intro"), str) and isinstance(info.get("cover"), str))
-    return replace(
-        folder, intro=info["intro"], cover=info["cover"], cover_type=info.get("cover_type")
-    )
+    if not row["attr"] & 2 or row.get("is_kid_playlist"):
+        diagnostics.reconcile("rename_attr")
+        return None
+    return _edit_form(row)
 
 
 def _key(row):
@@ -269,23 +311,33 @@ async def _index(api, fid, count):
     return catalog
 
 
+def _directory_agrees(item: CheckedFolder, row: dict) -> bool:
+    # Compare every field actually reported, even on sparse rows. A lagging
+    # detail read must not clear a conflict. Never send this projection to edit.
+    observed = replace(
+        item.folder,
+        title=row["title"],
+        attr=row["attr"],
+        count=row["media_count"],
+        **_form_fields(row),
+    )
+    return _same_form(item, observed, title=item.folder.title)
+
+
 async def snapshot(api, mid, changes, check, *, catalog=None, remember=None):
     """Read each page once, without per-video lookups. Only the local window gets the rows."""
-    folders = await _catalog(api, mid, changes, check, catalog)
+    folders, records = await _catalog(api, mid, changes, check, catalog, preview=True)
 
     async def load(c):
         details = await _detail(api, mid, c.source)
-        f = folders[c.source]
-        if not details or (details.title, details.attr, details.count) != (
-            f.title,
-            f.attr,
-            f.count,
-        ):
-            return Stale(c, "收藏夹资料已变化，请重新核对")
-        return CheckedFolder(c, details)
+        if details:
+            item = CheckedFolder(c, details)
+            if _directory_agrees(item, records[c.source]):
+                return item
+        return Stale(c, "收藏夹资料已变化，请重新核对")
 
     available = [c for c in changes if isinstance(folders[c.source], Folder)]
-    checked = {c: folders[c.source] for c in changes if isinstance(folders[c.source], Stale)}
+    checked = {c: folders[c.source] for c in changes if not isinstance(folders[c.source], Folder)}
     checked.update(await parallel([c for c in available if c.new_title], load, check))
     deletions = {c.source: c for c in available if c.action == "delete_folder"}
 
@@ -341,11 +393,18 @@ async def snapshot(api, mid, changes, check, *, catalog=None, remember=None):
 
 async def verify_selection(api, mid, selection, check, *, catalog=None, known_members=None):
     """Confirm the selected scope, including same-sized replacements, just before writing."""
-    current = await _catalog(api, mid, [i.change for i in selection], check, catalog)
+    current, records = await _catalog(api, mid, [i.change for i in selection], check, catalog)
     stale = set()
     for item in selection:
         f = item.folder
-        if current[item.change.source] != Folder(f.title, f.attr, f.count):
+        row = current[item.change.source]
+        if item.change.action == "rename_folder":
+            changed = not isinstance(row, Folder) or not _directory_agrees(
+                item, records[item.change.source]
+            )
+        else:
+            changed = row != Folder(f.title, f.attr, f.count)
+        if changed:
             stale.add(item.change.source)
     deletions = [
         item
@@ -367,16 +426,64 @@ async def verify_selection(api, mid, selection, check, *, catalog=None, known_me
     return stale
 
 
-async def verify_rename(api, mid, item):
-    # An earlier operation may have taken time; read this form just in time.
-    return await _detail(api, mid, item.change.source) == item.folder
+def _archive_file(key: str | None) -> str | None:
+    # Compare validated archive keys by object, not by the serving CDN host.
+    return key.partition("/")[2] if key else None
+
+
+def _same_form(item: CheckedFolder, current: Folder, *, title: str) -> bool:
+    expected = item.folder
+    # Directory and detail counters may advance independently of the edit form.
+    if current.count != expected.count:
+        diagnostics.reconcile("rename_count")
+    if current.title != title:
+        diagnostics.reconcile("rename_title")
+        return False
+    if current.attr != expected.attr:
+        diagnostics.reconcile("rename_attr")
+        return False
+    if expected.intro != current.intro:
+        diagnostics.reconcile("rename_intro")
+        return False
+    if expected.cover_type != current.cover_type:
+        diagnostics.reconcile("rename_type")
+        return False
+    if expected.cover == current.cover:
+        return True
+    diagnostics.reconcile("rename_cover")
+    # Don't guess which cover_type values mean "automatic". Only a canonical
+    # video cover can follow a known member; uploads and lost images must stop.
+    before = _archive_file(cover_key(expected.cover))
+    after = _archive_file(cover_key(current.cover))
+    if not after or (expected.cover and not before):
+        return False
+    return (
+        before == after
+        or any(_archive_file(key) == after for key in item.incoming)
+        or any(_archive_file(key) == before for key in item.outgoing)
+    )
+
+
+async def prepare_rename(api, mid, item: CheckedFolder) -> CheckedFolder | None:
+    """Read the actual edit form after any video moves. Count is not an edit field."""
+    current = await _detail(api, mid, item.change.source)
+    if current is None or not _same_form(item, current, title=item.folder.title):
+        return None
+    return replace(item, folder=current)
 
 
 async def readback(api, mid, items):
     if items[0].change.action == "rename_folder":
         (item,) = items
         current = await _detail(api, mid, item.change.source)
-        return [current == replace(item.folder, title=item.change.new_title)]
+        if current and current.title == item.folder.title:
+            if not _same_form(item, current, title=item.folder.title):
+                return [False]
+            # Only the unchanged old form suggests a lagging replica. Never repeat the edit.
+            diagnostics.reconcile("rename_lag")
+            await asyncio.sleep(0.2)
+            current = await _detail(api, mid, item.change.source)
+        return [current is not None and _same_form(item, current, title=item.change.new_title)]
 
     raw = await api.get("folders", up_mid=mid)
     rows = raw.get("list")

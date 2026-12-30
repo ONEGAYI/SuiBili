@@ -195,6 +195,35 @@ def test_local_status_query_is_not_a_new_remote_failure(home, outcome):
     assert "endpoint" not in row and "writes_started" not in row
 
 
+def test_reconciliation_explains_partial_results_without_personal_values(home):
+    from suibili import diagnostics
+
+    with diagnostics.approval(home, "review_execute", "b" * 32) as trace:
+        diagnostics.reconcile("index_incomplete")
+        with diagnostics.endpoint("favorite_move"):
+            diagnostics.sending()
+        diagnostics.reconcile("index_refresh", 2)
+        diagnostics.reconcile("index_refresh")
+        diagnostics.reconcile("exact_fallback")
+        diagnostics.begin_group()
+        diagnostics.reconcile("rename_cover")
+        diagnostics.reconcile("PRIVATE_FOLDER_NAME")
+        diagnostics.reconcile("index_conflict", -1)
+        diagnostics.reconcile("rename_title", True)
+        trace.receipt({"status": "partial"})
+    start, result = records(home)
+    assert "reconciliation" not in start
+    assert result["reconciliation"] == {
+        "recheck": {"index_incomplete": 1, "rename_cover": 1},
+        "readback": {"index_refresh": 3, "exact_fallback": 1},
+    }
+    assert result["requests"] == {"favorite_move": 1}
+    assert result["code"] == "REVIEW_INCOMPLETE" and "PRIVATE" not in str(result)
+    with diagnostics.approval(home, "review_open", "b" * 32):
+        diagnostics.reconcile("rename_count")
+    assert records(home)[-1]["reconciliation"] == {"review": {"rename_count": 1}}
+
+
 def test_approval_local_validation_failure_does_not_blame_last_success(home):
     from suibili import diagnostics
     from suibili.contracts import SuiError

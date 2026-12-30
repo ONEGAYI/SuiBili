@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from secrets import token_urlsafe
 
 from suibili.contracts import SuiError
+from suibili.cover_links import observed
 
 from .pages import require
 from .search_types import PERSONAL, Batch, Query
@@ -147,6 +148,8 @@ def _merge(first: dict, other: dict) -> None:
     for key, value in other.items():
         if key not in ("url", "duration_sec") and first[key] is None:
             first[key] = value
+            if key == "cover_url" and value is not None:
+                first.when = other.when
 
 
 @dataclass
@@ -199,6 +202,8 @@ class _Search:
         for row in batch.items:
             if not (card := _card(row, self.query, lane.coverage)):
                 continue
+            # Scope results can wait in the page cache and then again in a lane.
+            card = observed(card, batch.fetched)
             bvid = card["bvid"]
             if not bvid:
                 lane.pending[object()] = card  # Unknown IDs cannot be merged by title.

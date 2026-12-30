@@ -194,7 +194,7 @@ Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili de
 ]}
 ```
 
-- 改名会保留原简介、封面和公开性，名称最长 20 个字符。
+- 改名会保留原简介、封面和公开性，名称最长 20 个字符。可以在同一份清单里先移动视频再改名。审批台按写入前的最新资料保留封面；改名后若首次仍读到原名且其余资料一致，只复查一次，不重复写入。
 - 空夹和非空夹都可提议删除。点「查看内容」按标题、UP 主、BV 号搜索和翻页。筛选只影响查看，删除范围是整个夹。若同时勾选了移出该夹的视频，先移出，再删除夹及其中剩余的收藏关系。作品本身和其他夹中的收藏不会删除，审批台无法撤销删夹。
 
 已经移走、已在目标夹等过时建议会单独标出，不影响核对其他独立项目。执行前会核对当前收藏关系和失效标记，删除整夹还会比对夹内资源编号。不要同时在别处编辑这些夹。遇到限流且窗口明确提示未写入时，稍后点「重新核对」继续原单，仍需本人确认。若已发出写入请求，先查结果，不要自动重试。
@@ -470,6 +470,7 @@ suibili logs --plan A1B2C3D4 --level error
 - 先看 `propose` 或 `open_proposal` 的结束记录。`window=requested` 表示已请求打开，不等于核对成功；`unavailable` 时原单仍在，检查桌面依赖后重开原单。
 - 审批台的 `operation` 中，`review_open` 是打开核对单，`review_covers` 是加载封面，`review_execute` 是确认与执行。`phase` 区分核对（review）、执行前复核（recheck）、写入（write）和回读（readback）。
 - `requests` 按接口统计这次操作的请求次数，`method` 和 `endpoint` 只显示方法和固定路径或资源类别。例如 `GET /x/v3/fav/resource/list` 是读取夹内视频，`favorite_ids` 是读取索引，`favorite_membership` 是逐条核对归属。`RATE_LIMITED` 时先停止；`retry_after_sec` 只记录服务端明确给出的等待秒数，空值不代表可以立即重试。
+- 需要补查或发现差异时，看 `reconciliation` 的分阶段计数。例如 `index_refresh` 表示重读夹内索引，`exact_fallback` 表示改按视频核对，`rename_cover` 表示封面差异，`rename_lag` 表示改名后首次仍读到原名。它们是核对原因，不代表写入失败；去掉 `--level error` 也能看到最终成功的复核。
 - `writes_started` 只统计本次操作已交给网络层的写请求。核对时为 0，表示这次还没发起写入；非零也不等于成功。回读失败时按原单查结果，切勿重发。完整提案编号不会写入日志。
 
 | 现象或代码 | 处理 |

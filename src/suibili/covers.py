@@ -14,9 +14,10 @@ _SHEET_SIZE = 9
 
 
 async def fetch_image(api: ReadingApi, key: str | None, *, large: bool = False):
-    if not key:
-        return None
-    body = await api.cover(key, large=large)
+    return _decode(await api.cover(key, large=large), large) if key else None
+
+
+def _decode(body: bytes | None, large: bool):
     if not body:
         return None
     try:
@@ -62,29 +63,64 @@ async def render(api: ReadingApi, bvids: list[str], links: CoverLinks) -> dict:
     records = {}
     limit = asyncio.Semaphore(3)
     throttled = asyncio.Event()
+    failures = {}
     # An anonymous detail lookup may change the LRU mid-request. Resolve the
     # whole requested set against the same recent list before doing any I/O.
     last = {bv: i for i, bv in enumerate(bvids)}
-    known = {bv: links.get(bv) for bv in last}
+    known = links.snapshot(last)
+    keys = {bv: cover_key(url) for bv, url in known.items()}
+    until = {keys[bv]: i for i, bv in enumerate(bvids) if keys[bv]}
+    # Pin existing compressed hits before early misses can evict later hits.
+    cached = {key: links.image(key, single) for key in until}
+
+    async def missing_link(bv):
+        async with links.loading(bv):
+            # Another call may have filled the gap while we waited.
+            url = links.get(bv)
+            if url or throttled.is_set():
+                return url
+            return links.remember(await api.detail(bv)).get("cover_url")
+
+    async def photo(key):
+        if throttled.is_set():
+            return "RATE_LIMITED"
+        if key in photos:
+            return "ok"
+        if key in failures:
+            return failures[key]
+        body = cached.get(key) or links.image(key, single)
+        fetched = _decode(body, single) if body else await fetch_image(api, key, large=single)
+        if fetched is None:
+            failures[key] = "unavailable"
+            return "unavailable"
+        pic, data = fetched
+        if not body:
+            links.remember_image(key, single, data)
+        with pic:
+            photos[key] = pic.convert("RGB")
+        return "ok"
 
     async def load(bv):
         row = records[bv] = {"bvid": bv, "status": "unavailable", "cover_url": known[bv]}
         async with limit:
+            key = None
             try:
                 if not row["cover_url"] and not throttled.is_set():
-                    detail = links.remember(await api.detail(bv))
-                    row["cover_url"] = detail.get("cover_url")
+                    row["cover_url"] = await missing_link(bv)
+                    keys[bv] = cover_key(row["cover_url"])
                 if throttled.is_set():
                     row["status"] = "RATE_LIMITED"
                     return
-                fetched = await fetch_image(api, cover_key(row["cover_url"]), large=single)
-                if fetched is not None:
-                    pic, _ = fetched
-                    with pic:
-                        photos[bv] = pic.convert("RGB")
-                    row["status"] = "ok"
+                key = keys[bv]
+                if not key:
+                    return
+                until[key] = max(until.get(key, 0), last[bv])
+                async with links.loading(key, single):
+                    row["status"] = await photo(key)
             except SuiError as exc:
                 row["status"] = exc.code
+                if key:
+                    failures[key] = exc.code
                 if exc.code == "RATE_LIMITED":
                     throttled.set()
 
@@ -96,17 +132,18 @@ async def render(api: ReadingApi, bvids: list[str], links: CoverLinks) -> dict:
         await asyncio.gather(*(load(bv) for bv in dict.fromkeys(group) if bv not in records))
         rows = [dict(index=i, **records[bv]) for i, bv in enumerate(group, start=start + 1)]
         items.extend(rows)
-        if any(bv in photos for bv in group):
-            image = photos[group[0]] if single else _sheet(rows, photos)
+        visible = {bv: photos[keys[bv]] for bv in group if records[bv]["status"] == "ok"}
+        if visible:
+            image = visible[group[0]] if single else _sheet(rows, visible)
             output = BytesIO()
             image.save(output, "JPEG", quality=88, subsampling=0)
             images.append(output.getvalue())
             sheets.append({"first": start + 1, "last": len(items)})
             if not single:
                 image.close()
-        for bv in group:
-            if last[bv] < len(items) and bv in photos:
-                photos.pop(bv).close()
+        for key in {keys[bv] for bv in visible}:
+            if until[key] < len(items):
+                photos.pop(key).close()
     result = {"mode": "single" if single else "grid", "items": items}
     if len(items) > _SHEET_SIZE:
         result["sheets"] = sheets

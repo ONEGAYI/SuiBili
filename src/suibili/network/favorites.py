@@ -4,7 +4,11 @@ from suibili import diagnostics
 from suibili.contracts import SuiError
 
 from . import Network, _cookie_header
-from .api import _envelope
+from .api import _envelope, _object
+
+
+class Rejected(SuiError):
+    """The service explicitly rejected a mutation, even if its code is unfamiliar."""
 
 
 async def _post(network: Network, cookies: dict[str, str], operation: str, fields: dict) -> None:
@@ -19,7 +23,16 @@ async def _post(network: Network, cookies: dict[str, str], operation: str, field
             headers=_cookie_header(("SESSDATA", "bili_jct"), cookies),
         )
         # Batch acknowledgements may carry data=0; validate only the envelope.
-        _envelope(response.content, sent_ticket=True)
+        try:
+            _envelope(response.content, sent_ticket=True)
+        except SuiError as exc:
+            if exc.code == "BAD_RESPONSE":
+                # Distinguish a nonzero business code from a lost or malformed
+                # acknowledgement. Only the latter can be reconciled by reading.
+                code = _object(response.content).get("code")
+                if type(code) is int and code != 0:
+                    raise Rejected(exc.code) from None
+            raise
 
 
 async def deal(network: Network, cookies: dict[str, str], aid: int, folder: int, add: bool) -> None:

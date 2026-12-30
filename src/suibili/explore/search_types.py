@@ -1,7 +1,8 @@
 """Shared search query and page contract, separate from the legacy discovery API."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from time import monotonic
 from typing import Literal, get_args
 
 from suibili.contracts import SuiError
@@ -34,6 +35,7 @@ class Batch:
     items: list[dict]
     next_position: object | None = None
     reported_total: int | None = None
+    fetched: float = field(default_factory=monotonic, init=False, compare=False, repr=False)
 
 
 def _positive(value: object) -> bool:
