@@ -170,7 +170,9 @@ uv run --frozen pytest -q
 
 Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili desk shortcuts` 创建开始菜单。界面不依赖代码仓库或 Agent 客户端。先用 `suibili desk sample` 体验模拟收藏，不需要登录。
 
-本人登录后，`suibili desk preview` 可查看真实收藏，只读浏览不会提交提案。允许 AI 提议时，给本机 stdio 服务同时授予 `favorites,favorite_proposals`。先用 `bili_list(source="favorites")` 取夹号，指定 target 查内容，按 next_cursor 续页。仅在用户要求时读取个人列表。
+本人登录后，`suibili desk preview` 可查看真实收藏。仅在用户要求时读取个人列表。查看收藏夹只需 `favorites` 权限；允许 AI 提交整理建议时，再授予 `favorite_proposals`。
+
+调用 `bili_list(source="favorites")` 即可查看每个收藏夹的 `media_id`、`title`、`media_count` 和 `visibility`。`public` 表示公开，`private` 表示私密，`null` 表示无法判断。指定 `target=media_id` 时返回夹内视频，不含收藏夹的可见性。续页时原样传回 `next_cursor`。
 
 - 用 `bili_fav_propose(changes=[...])` 投递 1–20 个不同 BV 的建议。每项包含 bvid、action、reason；move / copy 指定 source 和 target，add 只需 target，remove 只需 source。夹号为 media_id。
 - `invalid_candidate=true` 的视频可另组一批 cleanup，只需 source。不要仅凭标题或读取失败推断失效。提案有效期 10 分钟，用 `bili_fav_status(plan_id=...)` 回查，不自动重试。
@@ -202,7 +204,7 @@ if ($history.next_cursor) {
 ```powershell
 suibili list toview
 $folders = suibili list favorites | ConvertFrom-Json
-$folders.items | Format-Table title,media_id
+$folders.items | Format-Table title,media_id,visibility,media_count
 # 选定所需收藏夹后，用它的 media_id 查看内容
 suibili list favorites --target 123456
 ```

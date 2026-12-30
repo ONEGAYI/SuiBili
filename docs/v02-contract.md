@@ -13,7 +13,8 @@
 | CLI | MCP | 返回要点 |
 | --- | --- | --- |
 | list history | bili_list(source=history) | BV、CID、页码、标题、分集、UP 主、进度、时长、完成状态、观看时间和规范化 URL |
-| list toview / list favorites | bili_list(source=toview 或 favorites) | 稍后再看、收藏夹；以 target 指定文件夹内容 |
+| list toview | bili_list(source=toview) | 稍后再看的视频 |
+| list favorites | bili_list(source=favorites) | 收藏夹的 media_id、title、media_count 和 visibility（public 公开、private 私密、null 未知）；指定 target 时只返回夹内视频 |
 | read | bili_extract | 分 P 元数据、平台摘要、章节、分段字幕、语言与状态 |
 | search / uploads / popular | bili_search | 关键词视频、指定 UID 投稿、热门，返回标题、UP 主、链接、时长、播放量 |
 | comments | bili_comments | hot 或 latest，首屏置顶单列，正文与点赞等字段；不返回评论人账号 |

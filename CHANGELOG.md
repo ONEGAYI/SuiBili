@@ -4,6 +4,17 @@
 
 ## Unreleased - 开发中
 
+## [0.7.2] - 2026-12-30
+
+现在可以直接询问助手「哪些收藏夹是私密的」，无需打开夹内视频或提交整理提案。
+
+### 改进
+
+**收藏夹列表显示可见性**（[MCP 与 CLI c0740f2](https://github.com/ONEGAYI/SuiBili/commit/c0740f2385ea56fa5d946025078c6090f74950e2)）
+
+- `bili_list(source="favorites")` 和 `suibili list favorites` 在每个收藏夹条目中返回 `visibility`：`public` 表示公开，`private` 表示私密。平台标记缺失或无效时返回 `null`，不会误报为公开。
+- 沿用现有的 `favorites` 权限，无需新参数或额外请求。指定 `target` 时，夹内视频的返回格式保持不变。
+
 ## [0.7.1] - 2026-12-30
 
 修复了移动视频后原收藏夹仍保留副本，以及收藏变更已经生效、审批台却显示「待核实」的问题。
@@ -71,6 +82,7 @@
 > **安装范围**：截图需要另装 FFmpeg，语音识别模型不随包下载。账号登录及本机画面识字需要 Windows。
 
 <!-- 变更链接 -->
+[0.7.2]: https://github.com/ONEGAYI/SuiBili/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/ONEGAYI/SuiBili/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/ONEGAYI/SuiBili/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/ONEGAYI/SuiBili/commits/v0.6.1

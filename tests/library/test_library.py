@@ -151,8 +151,50 @@ async def test_folders_use_internal_mid_and_do_not_publish_it():
     )
     result = await list_videos(api, source="favorites")
     api.get.assert_has_awaits([call("profile"), call("folders", up_mid=9911)])
-    assert result["items"] == [{"media_id": 812, "title": "合集", "media_count": 2}]
+    assert result["items"] == [
+        {"media_id": 812, "title": "合集", "media_count": 2, "visibility": None}
+    ]
     assert "9911" not in str(result) and DECOY not in str(result)
+
+
+@pytest.mark.parametrize("attr", [None, True, False, -1, "1", 1.0])
+async def test_unknown_visibility_is_not_assumed_public(attr):
+    api = client({"isLogin": True, "mid": 7}, {"list": [{"id": 8, "attr": attr}]})
+    result = await list_videos(api, source="favorites")
+    assert result["items"][0]["visibility"] is None
+
+
+async def test_mcp_folder_visibility_uses_existing_grant_and_pages(tmp_path, monkeypatch):
+    from suibili import app, mcp_access, server
+
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    profile = {"isLogin": True, "mid": 9911}
+    folders = {
+        "list": [
+            {"id": 811 + i, "title": "样例", "media_count": i, "attr": attr, "mid": 9911}
+            for i, attr in enumerate((0, 1, 8, 9))
+        ]
+    }
+    read = AsyncMock(side_effect=[profile, folders, profile, folders])
+    monkeypatch.setattr(app.Api, "get", read)
+    access = AsyncMock(return_value={"SESSDATA": "unit-test"})
+    monkeypatch.setattr(app.Session, "cookies", access)
+    service = server.make_server()
+    args = {"source": "favorites", "limit": 2}
+    with mcp_access.override(frozenset()):
+        _, denied = await service.call_tool("bili_list", args)
+        assert denied == {"error": "ACCESS_DENIED"}
+        access.assert_not_awaited()
+    with mcp_access.override(frozenset({"favorites"})):
+        _, first = await service.call_tool("bili_list", args)
+        assert first["next_cursor"]
+        _, last = await service.call_tool("bili_list", {**args, "cursor": first["next_cursor"]})
+    assert last["next_cursor"] is None
+    assert first["items"] + last["items"] == [
+        {"media_id": 811 + i, "title": "样例", "media_count": i, "visibility": value}
+        for i, value in enumerate(("public", "private", "public", "private"))
+    ]
+    assert read.await_args_list == [call("profile"), call("folders", up_mid=9911)] * 2
 
 
 async def test_expired_profile_never_queries_folders():
@@ -163,11 +205,12 @@ async def test_expired_profile_never_queries_folders():
 
 
 async def test_folder_content_bound_to_folder_and_server_page_size():
-    medium = {"title": "课程", "bv_id": BV, "upper": {"name": "讲师"}, "link": DECOY}
+    medium = {"title": "课程", "bv_id": BV, "upper": {"name": "讲师"}, "link": DECOY, "attr": 1}
     api = client({"medias": [medium], "has_more": True}, {"medias": None, "has_more": False})
     first = await list_videos(api, source="favorites", target=812, limit=1)
     cursor = first["next_cursor"]
     assert first["items"][0]["bvid"] == BV and DECOY not in str(first)
+    assert "visibility" not in first["items"][0]
     for target, limit in ((999, 1), (812, 2), (None, 1)):
         with pytest.raises(SuiError, match="INVALID_CURSOR"):
             await list_videos(api, source="favorites", target=target, cursor=cursor, limit=limit)

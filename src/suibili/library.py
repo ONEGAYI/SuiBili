@@ -121,6 +121,13 @@ def _position(cursor: str | None, prefix: str, initial: int) -> int:
     return int(match[1])
 
 
+def folder_visibility(attr: object) -> str | None:
+    """Only bit 0 of the folder flags indicates privacy. Video flags are unrelated."""
+    if type(attr) is not int or attr < 0:
+        return None
+    return "private" if attr & 1 else "public"
+
+
 def _folder(row: dict) -> dict:
     if not _positive(row.get("id")):
         raise SuiError("BAD_RESPONSE")
@@ -128,6 +135,7 @@ def _folder(row: dict) -> dict:
         "media_id": row["id"],
         "title": _text(row.get("title")),
         "media_count": _number(row.get("media_count")),
+        "visibility": folder_visibility(row.get("attr")),
     }
 
 

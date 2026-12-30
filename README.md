@@ -77,7 +77,7 @@ SuiBili 把 B 站视频整理成 Markdown 笔记。点截图或时间就能回�
 **第一步 · 安装**。准备好 Python 3.11 或更高版本和 uv，直接安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包。Windows 收藏审批台已随包提供，需要 WebView2，无需 Node.js。
 
 ```powershell
-uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.7.1/suibili-0.7.1-py3-none-any.whl
+uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.7.2/suibili-0.7.2-py3-none-any.whl
 suibili --version
 suibili doctor
 ```

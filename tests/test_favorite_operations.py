@@ -49,7 +49,7 @@ class Fake:
                 dict(
                     id=i,
                     mid=self.source_owner if i == 11 else 20,
-                    attr=1,
+                    attr=9 if i == 11 else 8,
                     title="原夹" if i == 11 else self.name,
                     fav_state=int(i in self.ids),
                 )
@@ -139,6 +139,8 @@ async def test_default_and_declined_are_closed(box):
     key, view = setup_review(box, fake, enabled=False)
     state = await view.open()
     assert not state["enabled"] and state["rows"][0]["title"] == "实际标题"
+    assert state["rows"][0]["source"]["visibility"] == "私密"
+    assert state["rows"][0]["target"]["visibility"] == "公开"
     with pytest.raises(SuiError):
         await view.execute([0])
     view = Reviewer(box, fake, fake.lease, enabled=True, confirm=lambda *_: False)

@@ -80,7 +80,7 @@ def make_server() -> FastMCP:
         cursor: str | None = None,
         include_cover: bool = False,
     ) -> app.Result:
-        """仅查已授权的个人列表。favorites 不指定 target 时列文件夹，指定 media_id 列视频，可用 include_cover 获取静态封面键。"""
+        """仅查已授权的个人列表。favorites 不传 target 时列收藏夹，visibility 为 public（公开）、private（私密）或 null（未知）。传 target=media_id 时列视频，可用 include_cover 获取静态封面键。"""
         with diagnostics.mcp_call():
             return await app.list_videos(
                 source=source,
