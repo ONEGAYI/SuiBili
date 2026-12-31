@@ -6,6 +6,7 @@ import configparser
 import csv
 import json
 import os
+import socket
 import subprocess
 import sys
 import sysconfig
@@ -131,6 +132,7 @@ async def check_stdio(cwd: Path, env: dict[str, str], version: str, tutorial: st
         require(tools == expected, f"unexpected MCP tools: {sorted(tools ^ expected)}")
         doctor = (await client.call_tool("bili_doctor", {})).structuredContent
         require(doctor["version"] == version and "providers" not in doctor["asr"], "bili_doctor")
+        require(doctor.get("web", {}).get("available"), "stdio did not start the owner console")
         guide = (await client.call_tool("bili_help", {"topic": "all"})).structuredContent
         require(guide["markdown"] == tutorial, "bili_help differs from wheel")
         resources = {str(r.uri): r for r in (await client.list_resources()).resources}
@@ -146,7 +148,14 @@ def run_commands(cwd: Path, version: str, tutorial: str) -> None:
     from mcp.client.stdio import get_default_environment
 
     env = get_default_environment()
-    env.update(SUIBILI_HOME=str(cwd / "home"), PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    profile = cwd / "home"
+    profile.mkdir(mode=0o700)
+    # Do not occupy or depend on the user's normal loopback port.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    (profile / "config.toml").write_text(f"[review]\nport = {port}\n", "utf-8")
+    env.update(SUIBILI_HOME=str(profile), PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
 
     def cli(*args: str) -> str:
         return subprocess.run(
@@ -170,7 +179,17 @@ def run_commands(cwd: Path, version: str, tutorial: str) -> None:
     require((cwd / "tutorial.md").read_bytes() == tutorial.encode(), "wrong CLI tutorial export")
     layout = cli("help", "layout")
     require(layout.startswith("## layout ") and layout in tutorial, "wrong layout chapter")
-    asyncio.run(check_stdio(cwd, env, version, tutorial, layout))
+    try:
+        # Some Windows MCP clients own a kill-on-close job. Exercise reuse of a
+        # separately launched owner process there, and automatic startup on Linux.
+        if os.name == "nt":
+            ready = json.loads(cli("desk", "web"))
+            require(ready.get("url") == f"http://127.0.0.1:{port}/", "CLI web address")
+        asyncio.run(check_stdio(cwd, env, version, tutorial, layout))
+    finally:
+        # The owner console deliberately outlives the stdio client. Release the
+        # test home's Windows locks even if a subsequent resource check failed.
+        cli("desk", "web-stop")
 
 
 def main() -> None:

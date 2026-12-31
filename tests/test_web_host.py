@@ -116,3 +116,15 @@ def test_noninteractive_window_station_never_receives_a_proposal(tmp_path, monke
     (tmp_path / "config.toml").write_text('[review]\nmode="desktop"\n', "utf8")
     assert desktop.request_review("a" * 32, tmp_path) == "unavailable"
     assert not calls
+
+
+def test_stop_after_host_terminated_process_tree_does_not_wait_on_dead_owner(tmp_path, monkeypatch):
+    from suibili.web import host
+
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    stale = host.Instance(tmp_path.resolve(), free_port(), b"x" * 32)
+    stale.state.parent.mkdir(mode=0o700)
+    stale.publish()
+    assert host.ensure_running(stop=True) == {"stopped": False}
+    assert not stale.state.exists()
+    assert not stale.stop_file.exists()

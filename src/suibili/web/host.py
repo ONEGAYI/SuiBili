@@ -144,13 +144,19 @@ def _stop(home: Path) -> dict:
         return {"stopped": False}
     # Only a matching instance checks this file. Do not kill a PID or send an
     # HTTP shutdown request to whichever process happens to own the port.
+    # launch.lock excludes another launcher. The service holds server.lock from
+    # before publish() until after shutdown; the state file may outlive a crash.
+    lock = FileLock(str(instance.state.parent / "server.lock"), mode=0o600)
     instance.stop_file.write_text(instance.proof("stop"), encoding="ascii")
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if _record(home) != instance:
-            return {"stopped": True}
-        time.sleep(0.1)
-    return {"error": "WEB_STOP_PENDING"}
+    try:
+        with lock.acquire(timeout=10):
+            # A graceful shutdown removes its record before releasing the lock.
+            was_running = not instance.state.exists()
+            instance.state.unlink(missing_ok=True)
+            instance.stop_file.unlink(missing_ok=True)
+            return {"stopped": was_running}
+    except Timeout:
+        return {"error": "WEB_STOP_PENDING"}
 
 
 def ensure_running(*, stop=False) -> dict:
