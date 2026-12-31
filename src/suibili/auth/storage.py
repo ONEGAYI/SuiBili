@@ -46,7 +46,7 @@ def _require_backend(home: Path) -> str:
 
 
 class SignedOut(BaseModel):
-    """Keep the former account challenge-bound without retaining login material."""
+    """Keep ordinary sign-out bound to the former account, without login material."""
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     note_space: _Space | None = None
@@ -225,10 +225,15 @@ class Store:
         with self.locked():
             self.clear_locked()
 
-    def clear_locked(self) -> None:
+    def clear_locked(self, *, forget_account: bool = False) -> None:
         diagnostics.stage("session_clear")
         previous = self.snapshot()
-        signed_out = SignedOut(note_space=previous.note_space, session_id=uuid4().hex)
+        # Only a verified owner's explicit clear releases the next login. Do not
+        # discard the partition seed, prior records, or any revoked-client state.
+        signed_out = SignedOut(
+            note_space=None if forget_account else previous.note_space,
+            session_id=uuid4().hex,
+        )
         self._seal(self._signed_out, signed_out.model_dump_json().encode())
         try:
             self.path.unlink(missing_ok=True)
