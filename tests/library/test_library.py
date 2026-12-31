@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from suibili.contracts import SuiError
+from suibili.explore.personal import LibraryCache
 from suibili.library import list_videos
 
 BV = "BVab12345678"
@@ -13,6 +14,13 @@ DECOY = "https://example.invalid/private-signed-url"
 
 def client(*responses):
     return Mock(authenticated=True, get=AsyncMock(side_effect=responses))
+
+
+def collection_cache(fid=812):
+    """The directory has already been verified in tests of raw media pagination."""
+    cache = LibraryCache()
+    cache.remember_directory(9911, [{"id": fid, "mid": 9911, "attr": 2}])
+    return cache
 
 
 def history(page=8, cid=7008, progress=45):
@@ -172,6 +180,7 @@ async def test_rate_limit_returns_only_completed_rows_and_an_exact_resume_point(
         last = {"list": [dict(history(31), title="下一条")]}
     else:
         args["target"] = 812
+        args["cache"] = collection_cache()
         first = {"medias": [{"title": str(i)} for i in range(20)], "has_more": True}
         last = {"medias": [{"title": "下一条"}], "has_more": False}
     api = client(first, SuiError("RATE_LIMITED"), last)
@@ -239,7 +248,7 @@ async def test_unknown_visibility_is_not_assumed_public(attr):
     assert result["items"][0]["visibility"] is None
 
 
-async def test_mcp_folder_visibility_uses_existing_grant_and_pages(tmp_path, monkeypatch):
+async def test_mcp_legacy_favorites_only_pages_over_confirmed_public_folders(tmp_path, monkeypatch):
     from suibili import app, mcp_access, server
 
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
@@ -256,28 +265,29 @@ async def test_mcp_folder_visibility_uses_existing_grant_and_pages(tmp_path, mon
     access = AsyncMock(return_value={"SESSDATA": "unit-test"})
     monkeypatch.setattr(app.Session, "cookies", access)
     service = server.make_server()
-    args = {"source": "favorites", "limit": 2}
+    args = {"source": "favorites", "limit": 1}
     with mcp_access.override(frozenset()):
         _, denied = await service.call_tool("bili_list", args)
-        assert denied == {"error": "ACCESS_DENIED"}
+        assert denied["error"] == "ACCESS_DENIED"
         access.assert_not_awaited()
     with mcp_access.override(frozenset({"favorites"})):
         _, first = await service.call_tool("bili_list", args)
         assert first["next_cursor"]
-        access.return_value = {"SESSDATA": "second"}
-        _, invalid = await service.call_tool("bili_list", {**args, "cursor": first["next_cursor"]})
-        assert invalid == {"error": "INVALID_CURSOR"}
-        access.return_value = {"SESSDATA": "unit-test"}
         _, last = await service.call_tool(
             "bili_list", {**args, "cursor": first["next_cursor"], "limit": 31}
         )
         assert read.await_args_list == [call("profile"), call("folders", up_mid=9911)]
         _, refreshed = await service.call_tool("bili_list", args)
         assert refreshed["items"][0]["title"] == "新标题"
+        access.return_value = {"SESSDATA": "second"}
+        _, invalid = await service.call_tool(
+            "bili_list", {**args, "cursor": refreshed["next_cursor"]}
+        )
+        assert invalid["error"] == "INVALID_CURSOR"
     assert last["next_cursor"] is None
     assert first["items"] + last["items"] == [
         {"media_id": 811 + i, "title": "样例", "media_count": i, "visibility": value}
-        for i, value in enumerate(("public", "private", "public", "private"))
+        for i, value in ((0, "public"), (2, "public"))
     ]
     assert read.await_args_list == [call("profile"), call("folders", up_mid=9911)] * 2
 
@@ -292,14 +302,18 @@ async def test_expired_profile_never_queries_folders():
 async def test_folder_content_bound_to_folder_and_keeps_small_page_requests():
     medium = {"title": "课程", "bv_id": BV, "upper": {"name": "讲师"}, "link": DECOY, "attr": 1}
     api = client({"medias": [medium], "has_more": True}, {"medias": None, "has_more": False})
-    first = await list_videos(api, source="favorites", target=812, limit=1)
+    first = await list_videos(
+        api, source="favorites", target=812, limit=1, cache=collection_cache()
+    )
     cursor = first["next_cursor"]
     assert first["items"][0]["bvid"] == BV and DECOY not in str(first)
     assert "visibility" not in first["items"][0]
     for target in (999, None):
         with pytest.raises(SuiError, match="INVALID_CURSOR"):
             await list_videos(api, source="favorites", target=target, cursor=cursor, limit=1)
-    last = await list_videos(api, source="favorites", target=812, cursor=cursor, limit=1)
+    last = await list_videos(
+        api, source="favorites", target=812, cursor=cursor, limit=1, cache=collection_cache()
+    )
     assert not last["items"] and last["next_cursor"] is None
     assert api.get.await_args_list == [
         call("favorites", media_id=812, ps=1, pn=1, platform="web"),
@@ -324,7 +338,13 @@ async def test_folder_totals_resume_at_the_exact_row_even_with_old_cursor(cursor
     api.get.side_effect = fetch
     for count in (30, 7, 55):
         page = await list_videos(
-            api, source="favorites", target=812, cursor=cursor, limit=count, remember=remember
+            api,
+            source="favorites",
+            target=812,
+            cursor=cursor,
+            limit=count,
+            remember=remember,
+            cache=collection_cache(),
         )
         end = min(start + count, 79)
         assert [row["title"] for row in page["items"]] == [str(i) for i in range(start, end)]
@@ -368,7 +388,13 @@ async def test_sparse_folder_resumes_by_visible_position_within_the_same_server_
     expected = [i for i in range(begin, count) if i not in hidden]
     for limit in limits:
         page = await list_videos(
-            api, source="favorites", target=812, cursor=cursor, limit=limit, remember=remember
+            api,
+            source="favorites",
+            target=812,
+            cursor=cursor,
+            limit=limit,
+            remember=remember,
+            cache=collection_cache(),
         )
         assert [int(row["title"]) for row in page["items"]] == expected[:limit]
         expected = expected[limit:]
@@ -381,7 +407,7 @@ async def test_sparse_folder_resumes_by_visible_position_within_the_same_server_
 async def test_unbounded_empty_folder_pages_are_not_reported_as_complete():
     api = client(*[{"medias": [], "has_more": True}] * 10)
     with pytest.raises(SuiError, match="BAD_RESPONSE"):
-        await list_videos(api, source="favorites", target=812, limit=20)
+        await list_videos(api, source="favorites", target=812, limit=20, cache=collection_cache())
     assert 1 < api.get.await_count <= 10
 
 
@@ -392,7 +418,7 @@ async def test_throttle_after_a_hidden_page_resumes_at_the_unread_page():
         SuiError("RATE_LIMITED"),
         {"medias": [{"title": "last"}], "has_more": False},
     )
-    opts = dict(source="favorites", target=812)
+    opts = dict(source="favorites", target=812, cache=collection_cache())
     first = await list_videos(api, **opts, limit=20)
     assert first["partial_error"] == "RATE_LIMITED"
     assert [item["title"] for item in first["items"]] == ["first"]
@@ -418,7 +444,7 @@ async def test_cover_projection_is_opt_in_and_drops_arbitrary_addresses():
         "https://i1.hdslb.com/bfs/archive/../x.jpg",
     ]
     data = {"medias": [{"cover": v, "bv_id": BV} for v in values]}
-    args = dict(source="favorites", target=123, limit=20)
+    args = dict(source="favorites", target=123, limit=20, cache=collection_cache(123))
     basic = await list_videos(client(data), **args)
     assert all("cover_key" not in row for row in basic["items"])
     assert [row["cover_url"] for row in basic["items"]] == ["https://" + url] * 3 + [None] * 5
@@ -445,7 +471,13 @@ async def test_cover_option_still_obeys_favorites_grant(tmp_path, monkeypatch):
     from suibili import app, mcp_access, server
 
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
-    read = AsyncMock(return_value={"medias": [{"title": "课程", "bv_id": BV}]})
+    read = AsyncMock(
+        side_effect=[
+            {"isLogin": True, "mid": 9911},
+            {"list": [{"id": 812, "mid": 9911, "attr": 2}]},
+            {"medias": [{"title": "课程", "bv_id": BV}]},
+        ]
+    )
     monkeypatch.setattr(app.Api, "get", read)
     access = AsyncMock(return_value={"SESSDATA": "unit-test"})
     monkeypatch.setattr(app.Session, "cookies", access)
@@ -453,7 +485,7 @@ async def test_cover_option_still_obeys_favorites_grant(tmp_path, monkeypatch):
     args = {"source": "favorites", "target": 812, "include_cover": True}
     with mcp_access.override(frozenset()):
         _, reply = await service.call_tool("bili_list", args)
-        assert reply == {"error": "ACCESS_DENIED"}
+        assert reply["error"] == "ACCESS_DENIED"
         access.assert_not_awaited()
     with mcp_access.override(frozenset({"favorites"})):
         _, reply = await service.call_tool("bili_list", args)
@@ -474,5 +506,11 @@ async def test_invalid_cleanup_needs_exact_video_type_identity_and_platform_evid
         row | {"bvid": None},
         row | {"attr": 99},
     ]
-    page = await list_videos(client({"medias": variants}), source="favorites", target=8, limit=20)
+    page = await list_videos(
+        client({"medias": variants}),
+        source="favorites",
+        target=8,
+        limit=20,
+        cache=collection_cache(8),
+    )
     assert [v["invalid_candidate"] for v in page["items"]] == [True, True] + [False] * 7
