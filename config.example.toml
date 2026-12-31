@@ -1,3 +1,14 @@
+# 开发版：合并到数据目录的 config.toml。已有同名节只修改相应键。
+[review]
+mode = "auto"  # auto / desktop / web：选择提案核对入口
+port = 18765   # 只监听 127.0.0.1；可选 1024–65535，重启管理台后生效
+
+[credentials]
+backend = "auto"  # 新库按平台选择；也可指定 windows_dpapi / encrypted_file / secret_service
+
+[media]
+count = 6  # 1–12，仅作 media 的 smart 模式默认上限，不改变笔记选帧
+
 # 只注册你信任的服务。调整路径、参数或本机服务地址后再开启。
 [asr]
 enabled = false
