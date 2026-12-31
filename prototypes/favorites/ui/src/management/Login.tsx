@@ -3,6 +3,7 @@ import { BadgeCheck, CircleAlert, Download, LoaderCircle, QrCode, RefreshCw, Sca
 import { Brand } from '../Art'
 import { api } from './api'
 import { challenge, type LoginState } from './challenge'
+import type { Identity } from './model'
 import { Confirm, Issue, useAction } from './Shared'
 
 // A local illustration, not a QR placeholder: a login code only appears after an explicit start.
@@ -36,18 +37,19 @@ function Bookmark(){
   </svg>
 }
 
-export function Login({trusted,switching,onSwitch,finish}:{
-  trusted:boolean;switching:boolean;onSwitch:()=>void;finish:()=>void
+export function Login({identity,switching,onSwitch,finish}:{
+  identity:Identity;switching:boolean;onSwitch:()=>void;finish:()=>void
 }){
+  const {trusted}=identity
   const [state,setState]=useState<LoginState>()
   const [confirm,setConfirm]=useState(false)
-  const [flow]=useState(()=>challenge(api,setState))
+  const [flow]=useState(()=>challenge(api,setState,identity))
   const cancel=useAction()
   const status=state?.status
   const retry=state?.status==='error'&&state.retry
   useEffect(()=>{if(switching)void flow.start(true)},[switching,flow])
   useEffect(()=>{
-    if(status==='verified'){finish();return}
+    if(status==='verified'||status==='untrusted'){finish();return}
     if(status!=='waiting' && status!=='scanned' && !retry)return
     const poll=()=>{if(!document.hidden)void flow.poll()}
     const timer=retry?undefined:window.setInterval(poll,1800)
@@ -57,9 +59,11 @@ export function Login({trusted,switching,onSwitch,finish}:{
 
   const idle=!state
   const scanned=status==='scanned'
-  const busy=status==='starting'||status==='verified'
+  const finished=status==='verified'||status==='untrusted'||status==='active'
+  const busy=status==='starting'||status==='verified'||status==='checking'||status==='untrusted'
   const title=switching?'切换 B 站账号':trusted?'重新登录':'登录 SuiBili'
-  const caption=scanned?'请在哔哩哔哩确认':status==='expired'?'二维码已过期':status==='waiting'?'用哔哩哔哩扫码':title
+  const caption=scanned?'请在哔哩哔哩确认':status==='active'?'核对当前登录账号':
+    status==='expired'?'二维码已过期':status==='waiting'?'用哔哩哔哩扫码':title
   const start=()=>{cancel.reset();void flow.start(switching)}
   return <div className="management m-welcome">
     <div className={'m-gate'+(idle?'':' m-active')}>
@@ -86,15 +90,20 @@ export function Login({trusted,switching,onSwitch,finish}:{
           </>}
           {scanned&&<><BadgeCheck className="m-login-mark"/><p>已扫码，确认后将自动进入管理台。</p></>}
           {busy&&<p role="status"><LoaderCircle className="m-spin"/>{status==='starting'?' 正在获取二维码…':' 正在核实登录…'}</p>}
-          {status==='expired'&&<p><ScanLine size={20}/>请重新获取二维码后再扫码。</p>}
+          {state.status==='expired'&&<p><ScanLine size={20}/>{state.account?
+            '仍登录原账号 UID '+state.account+'。如需换号，请重新获取二维码。':'请重新获取二维码后再扫码。'}</p>}
+          {state.status==='active'&&<>
+            <p>扫码请求已结束。此浏览器当前登录的是 UID {state.account}，请核对后进入。</p>
+            <button className="m-primary" onClick={finish}>进入管理台</button>
+          </>}
           {state.status==='error'&&<Issue code={state.code}>
             {state.code==='ACCESS_DENIED'?'账号不匹配。请使用本机已登录的账号重新验证。':undefined}
           </Issue>}
           {status==='cancelled'&&<p><CircleAlert size={19}/>本次验证已取消。</p>}
-          {!busy&&!scanned&&status!=='waiting'&&status!=='cancelling'&&<button className="m-primary"
+          {!busy&&!finished&&!scanned&&status!=='waiting'&&status!=='cancelling'&&<button className="m-primary"
             onClick={()=>retry?flow.poll():start()}>{retry?'继续核实本次登录':'重新获取二维码'}</button>}
           <Issue code={cancel.error}>未收到取消回执，请检查服务连接并再次取消。</Issue>
-          {status!=='verified'&&<button className="m-ghost" disabled={cancel.busy} onClick={()=>cancel.run(async()=>{
+          {!finished&&<button className="m-ghost" disabled={cancel.busy} onClick={()=>cancel.run(async()=>{
             await flow.cancel();setState(undefined);finish()
           })}>{cancel.busy?'正在取消…':switching?'取消换号':'取消登录'}</button>}
         </>}

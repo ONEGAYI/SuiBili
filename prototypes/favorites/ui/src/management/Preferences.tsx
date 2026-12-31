@@ -43,11 +43,15 @@ function Form({initial,reload}:{initial:Settings;reload:()=>Promise<void>}){
             <option value="auto">自动选择</option><option value="desktop">桌面</option><option value="web">Web 管理台</option>
           </select>
         </label>
+        <p className="m-note">下次交接提案时使用新入口。自动模式优先选择可用的 Windows 桌面，否则使用 Web。</p>
         <label className="m-item">
           <span className="m-grow">管理台端口</span>
           <input type="number" required min={1024} max={65535} value={port||''} onChange={e=>update({...draft,port:Number(e.target.value)})}/>
         </label>
-        <p className="m-note">下次启动时使用新入口和端口。自动模式优先使用可用的 Windows 桌面，否则使用 Web。</p>
+        <p className="m-note">新端口在服务重启后生效。保存后，在本机依次运行：<br/>
+          <code className="m-id">suibili desk web-stop</code><br/>
+          <code className="m-id">suibili desk web</code><br/>
+          打开新地址，重新扫码验证浏览器。</p>
       </section>
       <section className="m-board">
         <h2 className="m-section"><Image size={19}/>媒体处理</h2>
@@ -82,7 +86,7 @@ function Form({initial,reload}:{initial:Settings;reload:()=>Promise<void>}){
           只把音频交给选定的服务，失败不切换。请在 config.toml 注册可信服务，并核实服务本身的联网范围。
         </p>
       </section>
-      <p>媒体和转写偏好用于后续请求。可在本机用 <code>suibili doctor</code> 核对配置。</p>
+      <p>选帧和转写偏好对后续请求生效。可用 <code>suibili doctor</code> 核对默认选帧数和转写配置。</p>
       <Issue code={action.error}>{conflict?'配置已被修改，本次未覆盖。请重新读取后再编辑。':undefined}</Issue>
       <div className="m-save">
         {conflict?<button type="button" className="m-ghost" onClick={()=>action.run(reload)}>放弃修改并重读</button>:
