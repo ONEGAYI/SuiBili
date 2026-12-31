@@ -71,7 +71,7 @@ def test_web_is_reused_only_by_its_owner_and_protocol(tmp_path):
 
 
 def test_handoff_respects_selected_frontend(tmp_path, monkeypatch):
-    from suibili import desktop
+    from suibili import desktop, favorites
     from suibili.web import host
 
     config(tmp_path, 21178)
@@ -84,7 +84,12 @@ def test_handoff_respects_selected_frontend(tmp_path, monkeypatch):
     )
     assert desktop.request_review("a" * 32, tmp_path) == "web"
     monkeypatch.setattr(host, "ensure_running", lambda: {"error": "WEB_PORT_IN_USE"})
-    assert desktop.request_review("a" * 32, tmp_path) == "unavailable"
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    result = favorites.handoff({"status": "pending", "id": "a" * 32})
+    assert result["window"] == "unavailable" and result["window_error"] == "WEB_PORT_IN_USE"
+    assert result["id"] == "a" * 32 and result["status"] == "pending"
+    assert "review_url" not in result and "端口" in result["next_action"]
+    assert "bili_fav_open" in result["next_action"]
 
 
 def test_native_review_does_not_inherit_host_binding(tmp_path, monkeypatch):
@@ -104,7 +109,7 @@ def test_native_review_does_not_inherit_host_binding(tmp_path, monkeypatch):
 def test_noninteractive_window_station_never_receives_a_proposal(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from suibili import desktop
+    from suibili import desktop, favorites
     from suibili.web import host
 
     monkeypatch.setattr(desktop, "os", SimpleNamespace(name="nt", environ={}))
@@ -114,7 +119,10 @@ def test_noninteractive_window_station_never_receives_a_proposal(tmp_path, monke
     monkeypatch.setattr(desktop.subprocess, "Popen", lambda *a, **kw: calls.append(a))
     assert desktop.request_review("a" * 32, tmp_path) == "web"
     (tmp_path / "config.toml").write_text('[review]\nmode="desktop"\n', "utf8")
-    assert desktop.request_review("a" * 32, tmp_path) == "unavailable"
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    result = favorites.handoff({"status": "pending", "id": "a" * 32})
+    assert result["window"] == "unavailable" and result["window_error"] == "DESKTOP_UNAVAILABLE"
+    assert "suibili desk web" in result["next_action"] and result["status"] == "pending"
     assert not calls
 
 

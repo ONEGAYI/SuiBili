@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def request_review(plan_id: str, home: Path) -> str:
-    """Select the owner UI, without passing any approval or authentication token."""
+    """Return the chosen surface or a controlled cause; never pass owner credentials."""
     from ..contracts import SuiError
     from ..preferences import owner_environment, review_config
 
@@ -21,10 +21,11 @@ def request_review(plan_id: str, home: Path) -> str:
         native = probe() if mode == "desktop" or mode == "auto" and os.name == "nt" else None
         if not native or not (native["ready"] and native["interactive"]):
             if mode == "desktop":
-                return "unavailable"
+                return "DESKTOP_UNAVAILABLE"
             from ..web.host import ensure_running
 
-            return "web" if ensure_running().get("url") else "unavailable"
+            web = ensure_running()
+            return "web" if web.get("url") else web.get("error", "WEB_UNAVAILABLE")
         pythonw = Path(sys.executable).with_name("pythonw.exe")
         subprocess.Popen(
             [str(pythonw), "-I", "-m", "suibili.desktop.approval", plan_id],
@@ -36,8 +37,10 @@ def request_review(plan_id: str, home: Path) -> str:
             close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
-    except (OSError, ValueError, ImportError, SuiError):
-        return "unavailable"
+    except SuiError:
+        return "REVIEW_CONFIG_ERROR"
+    except (OSError, ValueError, ImportError):
+        return "DESKTOP_UNAVAILABLE"
     return "requested"
 
 

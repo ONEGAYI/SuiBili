@@ -42,6 +42,16 @@ async def _inbox():
     return Inbox(app.home(), space)
 
 
+_HANDOFF_ERRORS = {
+    "DESKTOP_UNAVAILABLE": "桌面审批台不可用。请本人运行 suibili desk web，在审批中心打开原单。",
+    "WEB_PORT_IN_USE": "本机端口冲突。请本人检查 config.toml 的 [review] port，换用空闲端口并运行 suibili desk web。",
+    "REVIEW_CONFIG_ERROR": "无法读取审批配置。请本人检查 config.toml 的 [review] 设置。",
+    "WEB_START_FAILED": "管理台启动失败。请本人运行 suibili desk web，检查端口和数据目录。",
+    "SESSION_BUSY": "管理台正在启动或停止，请稍后再打开。",
+    "WEB_UNAVAILABLE": "本机管理台不可用。请本人运行 suibili desk web 检查，或使用 Windows 桌面审批台。",
+}
+
+
 def handoff(plan):
     if plan["status"] == "pending":
         from .desktop import request_review
@@ -49,14 +59,26 @@ def handoff(plan):
         if diagnostics.is_mcp():
             mcp_access.recheck()
         try:
-            plan["window"] = request_review(plan["id"], app.home())
-            if plan["window"] == "web":
+            outcome = request_review(plan["id"], app.home())
+            if outcome == "web":
                 from .web.host import running_url
 
-                plan["review_url"] = running_url(app.home())
+                if address := running_url(app.home()):
+                    plan["review_url"] = address
+                else:
+                    outcome = "WEB_UNAVAILABLE"
         except (OSError, ImportError, ValueError, RuntimeError, SuiError):
             # A local launcher failure is not a rejection or a failed enqueue.
-            plan["window"] = "unavailable"
+            outcome = "WEB_UNAVAILABLE"
+        if outcome in ("web", "requested"):
+            plan["window"] = outcome
+        else:
+            code = outcome if outcome in _HANDOFF_ERRORS else "WEB_UNAVAILABLE"
+            plan.update(
+                window="unavailable",
+                window_error=code,
+                next_action=_HANDOFF_ERRORS[code] + " 原单仍待审，可用 bili_fav_open 按原编号重开，不重投。",
+            )
     return plan
 
 

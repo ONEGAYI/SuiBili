@@ -4,7 +4,7 @@ import asyncio
 import re
 import sys
 from collections import Counter
-from threading import Lock
+from threading import Event, Lock, Thread
 
 from suibili.contracts import SuiError
 from suibili.favorite_folders import CheckedFolder
@@ -138,8 +138,29 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
     editable = enabled is True or bool(request_id)
     guard = Lock()
     decision = Lock()
-    closed = False
+    closed = Event()
+    invalidated = Event()
     view = None
+
+    def current():
+        if closed.is_set() or invalidated.is_set():
+            return False
+        # The local reviewer binds this check to the login generation, not the
+        # rotating Bilibili ticket. Never query the platform from the watcher.
+        verify = getattr(checker, "guard", None)
+        if verify:
+            try:
+                verify()
+            except SuiError:
+                invalidated.set()
+                return False
+        return True
+
+    def watch_account():
+        while not closed.wait(1):
+            if not current() and not decision.locked() and not closed.is_set():
+                win.destroy()
+                return
 
     def failure(code):
         plan = checker.plan if checker and checker.plan else {}
@@ -150,7 +171,7 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
     def proposal():
         nonlocal checker, view
         with guard:
-            if closed:
+            if not current():
                 return {"status": "empty"}
             try:
                 if checker is None:
@@ -163,31 +184,35 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                     )
                 if view is None:
                     view = Review(checker, editable=editable)
-                if closed:
+                    if getattr(checker, "guard", None):
+                        Thread(target=watch_account, daemon=True).start()
+                if not current():
                     view.close()
                     return {"status": "empty"}
-                return asyncio.run(view.open())
+                result = asyncio.run(view.open())
+                return result if current() else {"status": "empty"}
             except SuiError as exc:
                 return failure(exc.code)
             except Exception:
                 return blocked("BAD_RESPONSE")
 
     def covers(ids):
-        if closed or not view:
+        if not view or not current():
             return {}
-        return view.images.covers(ids)
+        images = view.images.covers(ids)
+        return images if current() else {}
 
     def folder_contents(index, page, query):
         # Search the frozen local snapshot. Never accept IDs or URLs from the webview.
         with guard:
-            if closed or not view:
+            if not view or not current():
                 raise ValueError("INVALID_REQUEST")
             return view.folder_contents(index, page, query)
 
     def save_selection(indices, serial):
         """Local draft only. WebView callbacks can arrive out of order."""
         with guard:
-            if closed or not view:
+            if not view or not current():
                 return False
             try:
                 return view.save_selection(indices, serial)
@@ -196,10 +221,11 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
 
     def revise(indices, action, target):
         with guard:
-            if closed or not view:
+            if not view or not current():
                 return blocked("SESSION_BUSY")
             try:
-                return asyncio.run(view.revise(indices, action, target))
+                result = asyncio.run(view.revise(indices, action, target))
+                return result if current() else {"status": "empty"}
             except SuiError as exc:
                 return failure(exc.code)
             except Exception:
@@ -207,7 +233,7 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
 
     def decide(indices=None):
         with guard, decision:
-            if closed or not view:
+            if not view or not current():
                 return blocked("SESSION_BUSY")
             try:
                 if indices is None:
@@ -219,7 +245,7 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                             return failure(receipt["error"])
                     else:
                         view.state = receipt
-                return view.state
+                return view.state if current() else {"status": "empty"}
             except SuiError as exc:
                 return failure(exc.code)
             except Exception:
@@ -238,11 +264,10 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
         return decide()
 
     def closing():
-        nonlocal closed
         if not decision.acquire(blocking=False):
             # Never wait on the native dialog thread or cancel an accepted batch.
             return False
-        closed = True
+        closed.set()
         decision.release()
         if view is not None:
             if view.state:

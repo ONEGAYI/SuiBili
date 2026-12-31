@@ -492,6 +492,46 @@ async def test_history_clear_and_read_only_reconciliation(desk):
     assert desk.queue.clears == 1
 
 
+def test_account_change_retires_native_review_and_blocks_cached_data(tmp_path, monkeypatch):
+    dismissed = Event()
+    valid = Event()
+    valid.set()
+    bridge = {}
+
+    class Closing:
+        def __iadd__(self, callback):
+            self.close = callback
+            return self
+
+    def destroy():
+        if closing.close():
+            dismissed.set()
+
+    def verify():
+        if not valid.is_set():
+            raise SuiError("SESSION_BUSY")
+
+    closing = Closing()
+    win = SimpleNamespace(
+        events=SimpleNamespace(closing=closing),
+        destroy=destroy,
+        expose=lambda *fns: bridge.update({fn.__name__: fn for fn in fns}),
+    )
+    monkeypatch.setattr(approval, "shell", lambda *_: win)
+    checker = Checker(Queue(tmp_path))
+    checker.guard = verify
+    approval.approval_window(checker, request_id=PLAN)
+    assert bridge["proposal"]()["status"] == "pending"
+    assert bridge["folder_contents"](2, 0, "")["total"] == 19
+    valid.clear()
+    with pytest.raises(ValueError):
+        bridge["folder_contents"](2, 0, "")
+    assert not bridge["save_selection"]([0], 1)
+    assert dismissed.wait(3) and checker.cancelled
+    assert not bridge["covers"]([])
+    assert not checker.inbox.posts
+
+
 def test_windows_every_deletion_has_its_own_default_no_dialog(monkeypatch):
     prompts = []
     flags = SimpleNamespace(MB_YESNO=4, MB_ICONWARNING=48, MB_DEFBUTTON2=256, IDYES=6)
