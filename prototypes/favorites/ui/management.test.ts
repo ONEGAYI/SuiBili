@@ -58,6 +58,7 @@ test('换码不采用旧挑战的迟到结果，过期后不自动重开',async(
     actions.push(action)
     if(action==='auth.start')return {id:String(++n)}
     if(action==='auth.cancel')return {ok:true}
+    if(action==='auth.status')return {trusted:false,logged_in:false}
     if(data.id==='1')return new Promise(resolve=>{unblock=resolve})
     return {status:'expired'}
   },s=>states.push(s))
@@ -70,6 +71,58 @@ test('换码不采用旧挑战的迟到结果，过期后不自动重开',async(
   assert.deepEqual(states.at(-1),{status:'expired'})
   assert.equal(actions.filter(a=>a==='auth.start').length,2)
   assert.equal(actions.filter(a=>a==='auth.poll').length,2)
+  assert.equal(actions.filter(a=>a==='auth.status').length,1)
+})
+
+const online={trusted:true,logged_in:true,account_id:'123',session_id:'old'}
+test('切回时挑战虽已过期，仍会回查当前登录；换号不把原会话误报成成功',async()=>{
+  const cases:[boolean,object,LoginState][]=[
+    [false,online,{status:'verified'}],
+    [false,{trusted:false,logged_in:false},{status:'expired'}],
+    [false,{trusted:true,logged_in:false},{status:'expired'}],
+    [true,online,{status:'expired',account:'123'}],
+    [true,{...online,session_id:'new'},{status:'active',account:'123'}],
+    [true,{...online,account_id:'456',session_id:'new'},{status:'active',account:'456'}],
+    [true,{trusted:false,logged_in:false},{status:'untrusted'}],
+  ]
+  for(const [switching,identity,expected] of cases){
+    const actions:string[]=[]
+    const states:LoginState[]=[]
+    const run=challenge(async(action,data)=>{
+      actions.push(action)
+      if(action==='auth.start')return {id:'late'}
+      if(action==='auth.poll')return {status:'expired'}
+      assert.deepEqual(data,{})
+      return identity
+    },s=>states.push(s),switching?online:undefined)
+    await run.start(switching)
+    await run.poll()
+    assert.deepEqual(states.at(-1),expected)
+    assert.deepEqual(actions,['auth.start','auth.poll','auth.status'])
+  }
+})
+
+test('过期回查失败可只重查身份；取消后迟到的登录状态不能接管页面',async()=>{
+  const actions:string[]=[]
+  const states:LoginState[]=[]
+  let resolve!:(value:object)=>void
+  const run=challenge(async action=>{
+    actions.push(action)
+    if(action==='auth.start')return {id:'late'}
+    if(action==='auth.poll')return {status:'expired'}
+    if(action==='auth.cancel')return {ok:true}
+    if(!states.some(s=>s.status==='error'))throw new Error('NETWORK_ERROR')
+    return new Promise(done=>{resolve=done})
+  },s=>states.push(s))
+  await run.start(false)
+  assert.deepEqual(states.at(-1),{status:'error',code:'NETWORK_ERROR',retry:true})
+  const pending=run.poll()
+  await run.cancel()
+  resolve(online)
+  await pending
+  assert.deepEqual(states.at(-1),{status:'cancelled'})
+  assert.equal(actions.filter(a=>a==='auth.status').length,2)
+  assert.equal(actions.filter(a=>a==='auth.poll').length,1)
 })
 
 test('取消请求未确认时隐藏二维码并允许重试取消，不报告已取消',async()=>{

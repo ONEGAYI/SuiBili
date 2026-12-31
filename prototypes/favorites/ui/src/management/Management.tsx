@@ -6,7 +6,7 @@ import {
 import { WebApproval } from '../Approval'
 import { Brand } from '../Art'
 import { Account } from './Account'
-import { Agents } from './Agents'
+import { Agents, ClientMarker } from './Agents'
 import { Library } from './Library'
 import { Login } from './Login'
 import { Preferences } from './Preferences'
@@ -53,7 +53,7 @@ export function Management(){
     </div>
   </div>
   if(switching||!active)return <Login key={String(switching)} switching={switching}
-    onSwitch={()=>switchAccount(true)} trusted={identity.trusted} finish={finish}/>
+    onSwitch={()=>switchAccount(true)} identity={identity} finish={finish}/>
   return <Console key={identity.session_id} identity={identity} refresh={refresh} switchAccount={()=>switchAccount(true)}/>
 }
 
@@ -176,7 +176,7 @@ function Home({desk,access,todo,requests,open,go}:{
           <span className="m-tile"><Bot size={20}/></span>
           <span className="m-grow">
             <strong>{scopes[r.scope]}</strong>
-            <small><bdi>{access.data?.clients.find(c=>c.id===r.client_id)?.name}</bdi> · {r.client_id.slice(0,10)}</small>
+            <small><bdi>{access.data?.clients.find(c=>c.id===r.client_id)?.name}</bdi> · <ClientMarker id={r.client_id}/></small>
             <small>{dateTime(r.created_at)}</small>
           </span><ChevronRight size={17}/>
         </button>)}

@@ -38,15 +38,18 @@ export function Account({identity,refresh,switchAccount}:{
       <div className="m-item">
         <ShieldOff size={19}/>
         <div className="m-grow"><strong>退出并清除授权</strong>
-          <p>清除这个账号的所有客户端授权、待处理申请和浏览器信任。</p></div>
+          <p>清除本账号已登记客户端的授权、待处理申请和浏览器信任。旧式客户端的启动授权不受影响。</p></div>
         <button className="m-ghost m-red" onClick={()=>ask('clear')}>退出并清权</button>
       </div>
     </section>
     {dialog==='switch'?<SwitchAccount close={close} onSwitch={switchAccount}/>:dialog==='logout'||clear?
-      <Confirm title={clear?'退出并清除所有授权？':'退出当前账号？'} danger={clear} close={close}
+      <Confirm title={clear?'退出并清除管理台授权？':'退出当前账号？'} danger={clear} close={close}
         submit={async()=>{await api('auth.logout',{clear});await refresh()}} accept={clear?'退出并清除授权':'确认退出'}>
         UID {identity.account_id} 将在本机退出。
-        {clear?'所有客户端需要重新授权，待处理的申请将被清除。所有浏览器都需要重新扫码验证。':'各客户端授权将保留，同号重新登录后恢复。'}
+        {clear?<>
+          <p>本账号已登记的客户端需重新授权，待处理申请和浏览器信任将清除。之后可用其他 B 站账号重新扫码登录。</p>
+          <p><strong>旧式客户端仍保留启动授权。</strong>请在宿主中修改 <code>--access</code> 或环境变量 <code>SUIBILI_MCP_ACCESS</code>，并重启对应的 MCP 服务。</p>
+        </>:'各客户端授权将保留，同号重新登录后恢复。'}
       </Confirm>:dialog&&<Confirm title="撤销浏览器信任？" danger close={close}
         submit={async()=>{await api('auth.revoke',{id:dialog.id});await refresh()}} accept="确认撤销">
         {dialog.current?'当前浏览器会立即离开管理台。':'该浏览器将不能再打开管理台。'}
