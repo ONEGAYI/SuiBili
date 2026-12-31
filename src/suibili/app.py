@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import Any, ParamSpec
 
 from . import __version__, asr, covers, diagnostics, mcp_access
-from .auth import Session
+from .auth import Session, storage
 from .contracts import ReadingApi, SuiError
 from .cover_links import CoverLinks
 from .cursors import PrivateCursors
 from .explore.search_types import PERSONAL, normalize
 from .explore.session import SearchSession
+from .favorite_access import Scope, current_scope, generation
 from .favorite_hints import RecentFavorites
 from .media import check_resolver
 from .network import Api, Network
@@ -100,7 +101,7 @@ async def doctor() -> Result:
     result = {
         "version": __version__,
         "log_retention_days": diagnostics.RETENTION_DAYS,
-        "session_store": "windows_dpapi" if os.name == "nt" else "unsupported",
+        "session_store": storage.backend_name(home()),
         "asr": asr.describe(settings, show_names=_permitted("asr")),
         "asr_engines_installed_by_suibili": False,
         "media": {"ffmpeg": bool(shutil.which("ffmpeg")), "yt_dlp": bool(shutil.which("yt-dlp"))},
@@ -125,7 +126,7 @@ def _grant(scope: str) -> None:
 
 
 def _library_grants() -> frozenset[str]:
-    scopes = PERSONAL | {"favorite_proposals"}
+    scopes = PERSONAL | {"favorite_proposals", "favorites_private"}
     return scopes.intersection(mcp_access.effective()) if diagnostics.is_mcp() else scopes
 
 
@@ -156,7 +157,7 @@ async def _content(account: bool) -> ReadingApi:
 
 
 async def _favorite_hints(recent: RecentFavorites | None, auth: Session, ticket: str):
-    if recent is None or not _permitted("favorite_proposals"):
+    if recent is None or not diagnostics.is_mcp() or not _permitted("favorite_proposals"):
         return None
     try:
         space = await auth.note_space(expected_ticket=ticket)
@@ -174,18 +175,29 @@ async def list_videos(
     limit: int = 10,
     cursor: str | None = None,
     include_cover: bool = False,
+    public_only: bool = False,
     recent: RecentFavorites | None = None,
     searches: SearchSession | None = None,
 ) -> Result:
-    if source not in {"history", "toview", "favorites"} or (
-        target is not None and source != "favorites"
+    if (
+        source not in {"history", "toview", "favorites"}
+        or type(public_only) is not bool
+        or ((target is not None or public_only) and source != "favorites")
     ):
         raise SuiError("INVALID_REQUEST")
     auth, cookies = await _access(source)
     from . import library
 
-    scope = PrivateCursors(cookies["SESSDATA"], f"{source}:{target}")
+    favorites = current_scope(public_only) if source == "favorites" else None
+    epoch = generation()
+    scope = PrivateCursors(cookies["SESSDATA"], f"{source}:{target}:{favorites}:{epoch}")
+    if cursor is not None and not isinstance(cursor, str):
+        raise SuiError("INVALID_CURSOR")
     position = scope.open(cursor) if cursor is not None else None
+    state = searches or SearchSession()
+    state.bind(cookies["SESSDATA"], _library_grants(), generation=epoch, favorites=favorites)
+    if recent is not None:
+        recent.bind(favorites)
     directory = (
         recent.directory_for(cursor)
         if recent and source == "favorites" and target is None
@@ -196,12 +208,11 @@ async def list_videos(
         if collect := await _favorite_hints(recent, auth, cookies["SESSDATA"]):
             remember = partial(collect, target)
 
-    api = Api(Network(), cookies, on_expired=auth.expire_if_current)
+    api = Api(Network(), cookies)
     # Reuse one transport across upstream pages. A directory continuation
     # already in memory should need no transport at all.
-    if searches:
-        searches.bind(cookies["SESSDATA"], _library_grants())
-    with searches.reading(source, recent) if searches else nullcontext() as cache:
+    # A nav response can mark the profile logged out even under a success code.
+    with state.reading(source, recent) as cache, track_expiry(cookies, auth.expire_if_current):
         async with nullcontext() if directory and directory.rows else api.pool():
             result = await library.list_videos(
                 api,
@@ -214,6 +225,8 @@ async def list_videos(
                 directory=directory,
                 cache=cache,
             )
+    if favorites is not None and favorites != Scope.OWNER:
+        result["favorites_scope"] = favorites.value
     if result.get("partial_error"):
         diagnostics.partial_error(result["partial_error"])
     if result.get("next_cursor") is not None:
@@ -235,7 +248,7 @@ class Timelines:
         self._marker = None
 
     def for_login(self, ticket: str, kind: str = "subtitles") -> dict:
-        scope = PrivateCursors(ticket, "reading-continuation")
+        scope = PrivateCursors(ticket, f"reading-continuation:{generation()}")
         if self._marker:
             try:
                 scope.open(self._marker)
@@ -278,6 +291,7 @@ async def discover(
     query: str | None = None,
     limit: int = 10,
     cursor: str | None = None,
+    public_only: bool = False,
     searches: SearchSession | None = None,
     recent: RecentFavorites | None = None,
     **filters,
@@ -285,7 +299,9 @@ async def discover(
     from . import explore
     from .explore import native, personal
 
-    if not any(value is not None for value in filters.values()):
+    if type(public_only) is not bool:
+        raise SuiError("INVALID_REQUEST")
+    if not public_only and not any(value is not None for value in filters.values()):
         api = Api(Network())
         async with api.pool():
             result = await explore.discover(
@@ -303,7 +319,10 @@ async def discover(
     q = normalize(query=query, **filters)
     state = searches or SearchSession()
     requested = PERSONAL.intersection(q.scopes)
+    if public_only and "favorites" not in requested:
+        raise SuiError("INVALID_REQUEST")
     grants = _library_grants()
+    favorites = current_scope(public_only) if "favorites" in requested & grants else None
     network = Network()
     anonymous = Api(network)
     private = None
@@ -320,10 +339,12 @@ async def discover(
                 login_error = exc.code
             else:
                 ticket = cookies["SESSDATA"]
-                private = Api(network, cookies, on_expired=auth.expire_if_current)
+                private = Api(network, cookies)
                 if "favorites" in allowed:
                     remember = await _favorite_hints(recent, auth, ticket)
-        state.bind(ticket, grants)
+        state.bind(ticket, grants, generation=generation(), favorites=favorites)
+        if recent is not None:
+            recent.bind(favorites)
         if private is None and len(requested) == len(q.scopes):
             raise SuiError(login_error if allowed else "ACCESS_DENIED")
         flow = state.private
@@ -335,11 +356,13 @@ async def discover(
             raise SuiError("ACCESS_DENIED")
         if private is None:
             raise SuiError(login_error)
-        with state.reading(scope, recent) as cache:
+        with state.reading(scope, recent) as cache, track_expiry(cookies, auth.expire_if_current):
             return await personal.fetch(private, q, scope, position, cache, remember=remember)
 
     async with network.pool():
         result = await flow.run(q, fetch, limit=limit, cursor=cursor)
+    if favorites is not None and favorites != Scope.OWNER:
+        result["favorites_scope"] = favorites.value
     return _search_result(result)
 
 
@@ -401,6 +424,13 @@ async def media(
 ) -> Result:
     _grant("media")
     check_resolver(options.get("resolver", "native"), account=account)
+    if options.get("count") is None:
+        if options.get("mode") == "smart":
+            from .preferences import smart_count
+
+            options["count"] = smart_count(home())
+        else:
+            options["count"] = 6
     if options.get("mode") == "smart":
         if asr_fallback:
             _grant("asr")

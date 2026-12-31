@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from .contracts import ReadingApi, SuiError
 from .cover_links import cover_key, cover_url, observed
+from .favorite_access import current_scope, folder_visibility
 from .favorite_hints import Directory, SavedHint
 
 if TYPE_CHECKING:
@@ -135,13 +136,6 @@ def _position(cursor: str | None, prefix: str) -> int:
     return int(match[1])
 
 
-def folder_visibility(attr: object) -> str | None:
-    """Only bit 0 of the folder flags indicates privacy. Video flags are unrelated."""
-    if type(attr) is not int or attr < 0:
-        return None
-    return "private" if attr & 1 else "public"
-
-
 def _folder(row: dict) -> dict:
     if not _positive(row.get("id")):
         raise SuiError("BAD_RESPONSE")
@@ -244,15 +238,15 @@ async def _collection(
     limit: int,
     cursor: str | None,
     remember,
-    cache: "LibraryCache | None",
+    cache: "LibraryCache",
 ) -> tuple[list[dict], str | None]:
     prefix = f"favorites:{target}"
     size, page, skip = _collection_position(cursor, prefix, limit)
+    if target not in await cache.folders(api, first=cursor is None):
+        raise SuiError("ACCESS_DENIED")
     start = (page - 1) * size
     end = skip + limit
-    cached = None
-    if cache is not None and skip:
-        cached = cache.listing(target, start, size, with_hints=remember is not None)
+    cached = cache.listing(target, start, size, with_hints=remember is not None) if skip else None
     if cached is not None:
         listing, fetched = cached
         cards, more, rows = listing.items, listing.more, listing.hints
@@ -265,11 +259,11 @@ async def _collection(
             raise SuiError("INVALID_CURSOR")
         more = following is not None
         cards = [dict(video_item(row), invalid_candidate=invalid_candidate(row)) for row in rows]
-        if cache is not None:
-            listing = None
-            if end < len(rows):
-                listing = CollectionListing.capture(size, more, cards, rows, remember is not None)
-            cache.remember_folder(target, start, rows, following, info, listing=listing)
+        listing = None
+        if end < len(rows):
+            listing = CollectionListing.capture(size, more, cards, rows, remember is not None)
+        if cache.remember_folder(target, start, rows, following, info, listing=listing) is None:
+            raise SuiError("ACCESS_DENIED")
         items = [card.copy() for card in cards[skip:end]]
     if remember and rows:
         remember(rows[skip:end], start + skip)
@@ -310,8 +304,7 @@ async def _local_page(
         project = _folder
     elif source == "favorites":
         mid, rows = await folder_index(api)
-        if cache is not None:
-            cache.remember_directory(mid, rows)
+        rows = cache.remember_directory(mid, rows)
         if directory is not None:
             directory.rows = [
                 {k: row.get(k) for k in ("id", "title", "media_count", "attr")} for row in rows
@@ -359,6 +352,10 @@ async def list_videos(
         raise SuiError("INVALID_CURSOR")
     if not api.authenticated:
         raise SuiError("LOGIN_REQUIRED")
+    if source == "favorites" and cache is None:
+        from .explore.personal import LibraryCache
+
+        cache = LibraryCache(current_scope())
 
     items, token = [], cursor
     result = {"source": source, "items": items}

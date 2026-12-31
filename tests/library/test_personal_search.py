@@ -247,6 +247,7 @@ async def test_split_favorite_pages_keep_sparse_positions_and_desk_hints_without
     api = client()
     api.get.side_effect = read
     cache = personal.LibraryCache()
+    cache.remember_directory(4242, [PUBLIC])
     recent = RecentFavorites()
     args = dict(
         source="favorites", target=101, cache=cache, remember=partial(recent.remember, "a", 101)
@@ -275,9 +276,12 @@ async def test_throttle_after_cached_tail_leaves_a_stateless_cursor_at_the_unrea
         {"medias": [medium(i) for i in range(1, 5)], "has_more": True},
         {"medias": [], "has_more": True},
         SuiError("RATE_LIMITED"),
+        PROFILE,
+        {"list": [PUBLIC]},
         {"medias": [medium(42)]},
     )
     cache = personal.LibraryCache()
+    cache.remember_directory(4242, [PUBLIC])
     args = dict(source="favorites", target=101, limit=3)
     first = await list_videos(api, **args, cache=cache)
     middle = await list_videos(api, **args, cursor=first["next_cursor"], cache=cache)
@@ -286,7 +290,12 @@ async def test_throttle_after_cached_tail_leaves_a_stateless_cursor_at_the_unrea
     assert middle["next_cursor"] == "favorites:101:20:3"
     last = await list_videos(api, **args, cursor=middle["next_cursor"])
     assert last["items"][0]["bvid"] == "BV0000000042" and last["next_cursor"] is None
-    assert api.get.await_args_list == [folder_call(101, pn) for pn in (1, 2, 3, 3)]
+    assert api.get.await_args_list == [
+        *(folder_call(101, pn) for pn in (1, 2, 3)),
+        call("profile"),
+        call("folders", up_mid=4242),
+        folder_call(101, 3),
+    ]
 
 
 async def test_resume_does_not_restart_list_or_approval_freshness(monkeypatch):
@@ -295,6 +304,7 @@ async def test_resume_does_not_restart_list_or_approval_freshness(monkeypatch):
     monkeypatch.setattr(favorite_hints, "time", lambda: now)
     recent = RecentFavorites()
     cache = personal.LibraryCache()
+    cache.remember_directory(4242, [PUBLIC])
     before = [medium(i) for i in range(1, 6)]
     api = client({"medias": before}, {"medias": [*before[:4], medium(50)]})
     args = dict(
@@ -325,6 +335,7 @@ async def test_split_page_cannot_revive_or_extend_a_cover_link(monkeypatch, sour
     args = dict(source=source, cache=personal.LibraryCache())
     if source == "favorites":
         args["target"] = 101
+        args["cache"].remember_directory(4242, [PUBLIC])
     first = await list_videos(api, **args, limit=3)
     now += 100
     links.remember({"bvid": "BV0000000004", "cover_url": None})
@@ -343,7 +354,8 @@ async def test_split_page_never_survives_a_changed_access_or_revision(change):
     cache = searches.bind("login", grants)
     cache.remember_directory(4242, [PUBLIC])
     rows = [medium(i) for i in range(1, 5)]
-    api = client({"medias": rows}, {"medias": [*rows[:3], medium(40)]})
+    refresh = [PROFILE, {"list": [PUBLIC]}] if change in ("login", "permissions", "receipt") else []
+    api = client({"medias": rows}, *refresh, {"medias": [*rows[:3], medium(40)]})
     args = dict(source="favorites", target=101, limit=3)
     first = await list_videos(api, **args, cache=cache)
     if change == "login":
@@ -356,8 +368,12 @@ async def test_split_page_never_survives_a_changed_access_or_revision(change):
         cache.remember_directory(4242, [PUBLIC, dict(PUBLIC, id=222)])
     else:
         cache.remember_directory(4242, [dict(PUBLIC, attr=1)])
+        with pytest.raises(SuiError, match="ACCESS_DENIED"):
+            await list_videos(api, **args, cache=searches.library, cursor=first["next_cursor"])
+        assert api.get.await_count == 1
+        return
     last = await list_videos(api, **args, cache=searches.library, cursor=first["next_cursor"])
-    assert last["items"][0]["bvid"] == "BV0000000040" and api.get.await_count == 2
+    assert last["items"][0]["bvid"] == "BV0000000040" and api.get.await_count == 2 + len(refresh)
 
 
 async def test_public_folders_keep_actual_locations_and_follow_hidden_pages_across_retry():

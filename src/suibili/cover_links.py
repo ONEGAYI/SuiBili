@@ -7,6 +7,8 @@ from collections.abc import Collection
 from time import monotonic
 from weakref import WeakValueDictionary
 
+from .favorite_access import generation
+
 _FILE = r"[a-fA-F0-9]{32,64}\.(?:jpe?g|png|webp)"
 _ARCHIVE = re.compile(rf"(?:https?:)?//(i[012])\.hdslb\.com/bfs/archive/({_FILE})")
 _KEY = re.compile(rf"i[012]/{_FILE}")
@@ -53,12 +55,33 @@ class CoverLinks:
         self._images: OrderedDict[tuple[str, bool], tuple[float, bytes]] = OrderedDict()
         self._size = 0
         self._loading = WeakValueDictionary()
+        self._private_generation = None
+        self._favorites_scope = None
+
+    def _check_generation(self, favorites_scope: str | None = None):
+        # Anonymous metadata is reusable. Once personal rows contribute, don't
+        # let a later login or restored grant reuse the links or thumbnail cache.
+        changed = self._private_generation is not None and self._private_generation != generation()
+        if changed or (favorites_scope and self._favorites_scope not in (None, favorites_scope)):
+            self._recent.clear()
+            self._removed.clear()
+            self._images.clear()
+            self._evicted_at = float("-inf")
+            self._size = 0
+            self._capacity = _CAPACITY
+            self._private_generation = None
+            self._favorites_scope = None
 
     def loading(self, key: str, large: bool | None = None) -> asyncio.Lock:
         """Serialize matching lookups only while active. None denotes a BV metadata read."""
         return self._loading.setdefault((key, large), asyncio.Lock())
 
     def remember(self, result: dict) -> dict:
+        self._check_generation(result.get("favorites_scope"))
+        personal = {"favorites", "history", "toview"}
+        if result.get("source") in personal or personal.intersection(result.get("coverage", ())):
+            self._private_generation = generation()
+            self._favorites_scope = result.get("favorites_scope", self._favorites_scope)
         items = result.get("items", [result])
         # Retain one complete list for the next covers call, even when the
         # MCP reader joined more than 128 rows. Shrink on the next list.
@@ -95,11 +118,13 @@ class CoverLinks:
         return result
 
     def get(self, bv: str) -> str | None:
+        self._check_generation()
         hit = self._recent.get(bv)
         return hit[1] if hit and monotonic() - hit[0] < _TTL else None
 
     def snapshot(self, bvids: Collection[str]) -> dict[str, str | None]:
         """Allow one batch of anonymous metadata to fit alongside its known links."""
+        self._check_generation()
         self._capacity = max(self._capacity, len(bvids))
         known = {bv: self.get(bv) for bv in bvids}
         for bv, url in known.items():
@@ -108,6 +133,7 @@ class CoverLinks:
         return known
 
     def image(self, key: str, large: bool) -> bytes | None:
+        self._check_generation()
         hit = self._images.get((key, large))
         if hit and monotonic() - hit[0] < _TTL:
             self._images.move_to_end((key, large))
@@ -116,6 +142,7 @@ class CoverLinks:
 
     def remember_image(self, key: str, large: bool, body: bytes) -> None:
         """Only successfully decoded static images, kept compressed and per rendition."""
+        self._check_generation()
         old = self._images.pop((key, large), None)
         if old:
             self._size -= len(old[1])

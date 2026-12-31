@@ -324,7 +324,7 @@ async def test_newly_private_folder_cannot_escape_via_pending_search_tail(studio
     if broken:
         assert directory["error"] == "BAD_RESPONSE"
     else:
-        assert directory["items"][0]["visibility"] == "private"
+        assert directory["items"] == [] and directory["favorites_scope"] == "public_only"
     _, blocked = await srv.call_tool("bili_search", dict(args, cursor=first["next_cursor"]))
     assert blocked.get("error") == "INVALID_CURSOR"
     _, second = await srv.call_tool(
