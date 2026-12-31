@@ -338,14 +338,23 @@ def make_server(*, web: dict | None = None) -> FastMCP:
     if connection.permits_tool("favorites", "favorite_proposals"):
         from .favorites import Change, FolderChange, open_proposal, proposal_status, propose
 
-        async def observe(result):
+        async def observe(result, *, deadline=None):
             if result.get("status") == "pending" or not result.get("results"):
                 return result
-            async with searches.lock:
-                mcp_access.recheck()
-                if searches.observe_receipt(result):
-                    recent.directory = None
-            return result
+            from .favorite_access import reveal_targets
+
+            # Include the shared cache lock and optional directory read in the
+            # original wait budget. The local result is already safe to return.
+            try:
+                async with asyncio.timeout_at(deadline), searches.lock:
+                    mcp_access.recheck()
+                    if searches.observe_receipt(result):
+                        recent.directory = None
+                    if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                        return result
+                    return await reveal_targets(result, searches, recent)
+            except TimeoutError:
+                return result
 
         @tool(
             annotations=ToolAnnotations(
@@ -371,15 +380,17 @@ def make_server(*, web: dict | None = None) -> FastMCP:
             """用户要求继续核对时，按 plan_id 重开本机待审清单，恢复仍匹配的勾选。可保留多份草稿，无需用户输命令。仅打开窗口，不批准。"""
             return await observe(await open_proposal(plan_id))
 
-        @tool(annotations=offline)
+        @tool(annotations=remote)
         async def bili_fav_status(plan_id: str, wait_ms: StrictInt = 0) -> app.Result:
-            """按提案原顺序回查逐项 results。可等待 0–30000 毫秒，超时不取消原单。stale 表示过时未执行。未知或部分完成时不要自动重试。"""
+            """按提案原顺序回查逐项 results。可在本地等待 0–30000 毫秒，超时不取消原单。终态有去向时联网核对目录，不能确认时只返回操作与结果。stale 表示过时未执行。未知或部分完成时不要自动重试。"""
 
             async def read():
                 mcp_access.recheck()
                 return await proposal_status(plan_id)
 
-            return await observe(await wait_for_status(read, wait_ms))
+            start = asyncio.get_running_loop().time()
+            result = await wait_for_status(read, wait_ms)
+            return await observe(result, deadline=start + wait_ms / 1000 if wait_ms else None)
 
     return server
 

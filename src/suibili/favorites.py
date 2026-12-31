@@ -48,11 +48,15 @@ def handoff(plan):
 
         if diagnostics.is_mcp():
             mcp_access.recheck()
-        plan["window"] = request_review(plan["id"], app.home())
-        if plan["window"] == "web":
-            from .web.host import running_url
+        try:
+            plan["window"] = request_review(plan["id"], app.home())
+            if plan["window"] == "web":
+                from .web.host import running_url
 
-            plan["review_url"] = running_url(app.home())
+                plan["review_url"] = running_url(app.home())
+        except (OSError, ImportError, ValueError, RuntimeError, SuiError):
+            # A local launcher failure is not a rejection or a failed enqueue.
+            plan["window"] = "unavailable"
     return plan
 
 
@@ -64,9 +68,15 @@ async def propose(
     recent: RecentFavorites | None = None,
 ) -> dict:
     plan = (await _inbox()).submit(changes, recent=recent)
-    result = handoff(plan) if open_review else plan
-    diagnostics.proposal_result(result)
-    return result
+    if open_review:
+        try:
+            handoff(plan)
+        except SuiError:
+            # Revoked between commit and handoff: do not launch. The final MCP
+            # delivery guard needs the accepted ID to suppress it AND forbid retry.
+            plan["window"] = "unavailable"
+    diagnostics.proposal_result(plan)
+    return plan
 
 
 @app.public

@@ -124,18 +124,25 @@ def _facts(p):
     return facts
 
 
-def summary(p):
+def summary(p, *, visible=()):
     response = {k: p[k] for k in ("id", "status", "deadline", "results", "error") if k in p}
     if p["status"] == "pending" or "accepted_at" not in p:
         return response
-    private = not diagnostics.is_mcp() or "favorites_private" in mcp_access.effective()
+    local = not diagnostics.is_mcp()
+    private = local or "favorites_private" in mcp_access.effective()
     items = []
     for fact, result in zip(p.get("facts") or _facts(p), p["results"], strict=True):
         action = "copy" if result == "copied" else fact["action"]
         verified = result in {"applied", "copied"}
         row = dict(action=action, result=result, verified=verified)
         visibility = fact.get("visibility")
-        if verified and (visibility == "public" or (private and visibility == "private")):
+        # A snapshot establishes what happened, not who may see the target
+        # today. Local polling omits it until delivery has a fresh directory.
+        if (
+            verified
+            and (local or fact.get("target") in visible)
+            and (visibility == "public" or (private and visibility == "private"))
+        ):
             row["target"] = fact["target"]
         items.append(row)
     response["items"] = items
@@ -344,13 +351,13 @@ class Inbox:
         with self._edit() as rows:
             _current(rows, expected, "pending")
 
-    def status(self, key):
+    def status(self, key, *, visible=()):
         with self._edit() as rows:
             actor = _actor()
             for p in rows:
                 if p["id"] == key and p["status"] != "cleared":
                     if actor is None or actor == p.get("actor"):
-                        return summary(p)
+                        return summary(p, visible=visible)
         raise SuiError("INVALID_REQUEST")
 
     def list_records(self) -> list[dict]:
