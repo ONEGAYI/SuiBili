@@ -35,7 +35,7 @@ export function changeScope(grants:string[],scope:string,checked:boolean){
 }
 
 export type Change={
-  action:string;source?:number;target?:number;source_name?:string;target_name?:string
+  action:string;source?:string|null;target?:string|null;source_name?:string;target_name?:string
   bvid?:string;title?:string;new_title?:string;reason?:string;result?:string;original?:Change
 }
 export type Proposal={
@@ -64,7 +64,7 @@ export function pendingReview(p:Proposal){
 }
 
 export function describeChange(row:Change,result?:string){
-  const folder=(id:number,name?:string)=>name?name+'（#'+id+'）':'#'+id
+  const folder=(id:string,name?:string)=>name?name+'（#'+id+'）':'#'+id
   const route=[
     row.source?folder(row.source,row.source_name):'',
     row.target?folder(row.target,row.target_name):row.new_title
@@ -84,7 +84,7 @@ export function matchReview(p:Proposal,query:string){
     p.items.some(row=>includes(row.bvid,row.title,row.reason,describeChange(row),row.original && describeChange(row.original)))
 }
 
-export type FolderEntry={media_id:number;title:string;visibility:'public'|'private'|null;media_count:number|null}
+export type FolderEntry={media_id:string;title:string;visibility:'public'|'private'|null;media_count:number|null}
 export type Video={
   bvid:string|null;title:string;uploader:string;invalid_candidate:boolean;duration_sec?:number|null;cover_url?:string|null
 }

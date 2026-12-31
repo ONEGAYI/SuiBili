@@ -11,7 +11,7 @@ from suibili import diagnostics
 from suibili.contracts import SuiError
 from suibili.favorite_drafts import Inbox
 from suibili.favorite_folders import require
-from suibili.favorite_review import Review, blocked, indices
+from suibili.favorite_review import Review, blocked, display_receipt, indices
 from suibili.favorites import local_reviewer
 
 _FIELDS = {
@@ -35,7 +35,7 @@ def _receipt(row, *, submitted=False):
     """Business outcomes are not API failures; an accepted batch must never be resent."""
     if submitted and row["status"] == "pending":
         return blocked(row.get("error", "SESSION_BUSY"), row["id"])
-    result = dict(row)
+    result = display_receipt(row)
     if "error" in result:
         result["code"] = result.pop("error")
     return result
@@ -184,7 +184,8 @@ class Reviews:
         require(fields <= data.keys() <= fields | optional)
         self._retire()
         if action == "review.list":
-            return {"items": await asyncio.to_thread(Inbox(self.home, space).list_records)}
+            records = await asyncio.to_thread(Inbox(self.home, space).list_records)
+            return {"items": [display_receipt(record) for record in records]}
         if action == "review.clear":
             await asyncio.to_thread(Inbox(self.home, space).clear_history)
             return {"ok": True}

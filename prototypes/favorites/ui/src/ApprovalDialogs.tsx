@@ -1,22 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, ChevronRight, X } from 'lucide-react'
-import { dangerous, editOptions, labels, type Folder, type impact, type Method, type Row, type Target, type VideoRow } from './approvalModel'
+import {
+  dangerous, destination, editOptions, labels, revisionPreview, suggested,
+  type Folder, type impact, type Method, type Row, type Target, type VideoRow,
+} from './approvalModel'
 import type { FolderAction } from './FolderActions'
 
 function location(folder:Folder){
   return folder.name+'（'+folder.visibility+' · '+folder.id+'）'
-}
-
-function destination(target:Target){
-  return target.title+'（'+(target.visibility?target.visibility+' · ':'')+target.id+'）'
-}
-
-export function suggested(row:Row,targets:Target[]){
-  if(!('bvid' in row) || !row.original)return null
-  const {action,target}=row.original
-  if(action===row.action && (target??null)===(row.target?Number(row.target.id):null))return null
-  const before=targets.find(t=>Number(t.id)===target)
-  return labels[action]+(target?'到 '+(before?destination(before):'收藏夹 '+target):'')
 }
 
 function ReviewDialog({title,close,children,buttons}:{
@@ -45,16 +36,15 @@ export function DeclineDialog({close,confirm}:{close:()=>void;confirm:()=>void})
 
 export function ReviseDialog({rows,targets,ids,close,save}:{
   rows:Row[];targets:Target[];ids:number[];close:()=>void
-  save:(indices:number[],action:Method|null,target:number|null)=>void
+  save:(indices:number[],action:Method|null,target:string|null)=>void
 }){
   const {indices,methods,targets:options}=editOptions(rows,ids,targets)
   const [action,method]=useState<Method|null>(null)
-  const [target,choose]=useState<number|null>(null)
+  const [choice,choose]=useState('')
   const videos=indices.map(i=>rows[i] as VideoRow)
-  const changed=videos.filter(v=>(action && action!==v.action) || (target && target!==Number(v.target?.id)))
-  const next=options.find(t=>Number(t.id)===target)
+  const {target,changed,next}=revisionPreview(videos,options,action,choice)
   return <ReviewDialog title={videos.length===1?'调整建议':'调整 '+videos.length+' 条建议'} close={close}
-    buttons={<button id="save-revision" className="primary" disabled={!changed.length}
+    buttons={<button id="save-revision" className="primary" disabled={!changed}
       onClick={()=>save(indices,action,target)}>保存并重新核对</button>}>
     {!!methods.length && <>
       <h3>操作方式</h3>
@@ -65,13 +55,13 @@ export function ReviseDialog({rows,targets,ids,close,save}:{
       {action && <p>{action==='move'?'移动成功后会从来源夹移除。':'复制会保留来源夹中的收藏。'}</p>}
     </>}
     <h3><label htmlFor="edit-target">目标收藏夹</label></h3>
-    {options.length?<select id="edit-target" value={target??''}
-      onChange={e=>choose(e.target.value?Number(e.target.value):null)}>
+    {options.length?<select id="edit-target" value={choice}
+      onChange={e=>choose(e.target.value)}>
       <option value="">保持当前去向</option>
       {options.map(t=><option key={t.id} value={t.id}>{destination(t)}</option>)}
     </select>:<p>没有共同可用的去向，请按原行分别调整。</p>}
     {next && <p>新的去向：<bdi>{destination(next)}</bdi></p>}
-    <h3>调整范围 · {changed.length} 条会改变</h3>
+    <h3>调整范围 · {changed} 条会改变</h3>
     {videos.map((v,i)=><div className="review-entry" key={indices[i]}>
       <strong>{indices[i]+1}. <bdi>{v.title}</bdi></strong>
       <p>{v.bvid}{v.source && <> · 来自 <bdi>{location(v.source)}</bdi></>}</p>

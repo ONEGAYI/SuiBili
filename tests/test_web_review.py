@@ -21,6 +21,8 @@ PLAN = "1" * 32
 SPACE = "account-" + "a" * 32
 DEVICE = "a" * 64
 OTHER = "b" * 64
+LOW = 2**53
+HIGH = LOW + 1
 
 
 def membership(action, target, aid=8):
@@ -68,6 +70,7 @@ class Queue:
         self.release.set()
         self.changed_at_confirm = False
         self.preflight_error = False
+        self.expected_target = 24
 
     def status(self, key):
         if key != PLAN:
@@ -79,16 +82,29 @@ class Queue:
             row["results"] = [
                 "applied" if i in self.selected else "skipped" for i in range(len(self.rows))
             ]
+            row["items"] = [
+                {"target": self.rows[i].change.model_dump().get("target")} for i in self.selected
+            ]
         return row
 
     def list_records(self):
-        return [{**self.status(PLAN), "items": [item.change.model_dump() for item in self.rows]}]
+        items = [
+            {**item.change.model_dump(), "original": self.original[i].change.model_dump()}
+            for i, item in enumerate(self.rows)
+        ]
+        return [{**self.status(PLAN), "items": items}]
+
+    def adjacent_folders(self):
+        self.original = self.rows = (membership("move", LOW),)
+        self.expected_target = HIGH
 
     def clear_history(self):
         self.clears += 1
 
     async def get(self, endpoint, **kw):
         assert endpoint == "folders" and kw == {"up_mid": 42}
+        if self.expected_target == HIGH:
+            return {"list": [dict(id=fid, mid=42, title="同名", attr=2) for fid in (LOW, HIGH)]}
         return {
             "list": [
                 dict(id=11, mid=42, title="课程", attr=3),
@@ -140,7 +156,8 @@ class Checker:
 
     async def revise(self, indices, *, action=None, target=None):
         self.current()
-        assert indices == [0] and action == "copy" and target == 24
+        assert indices == [0] and action == "copy"
+        assert type(target) is int and target == self.inbox.expected_target
         self.inbox.rows = (membership(action, target), *self.checked[1:])
         self.inbox.revision += 1
         return await self.open()
@@ -292,6 +309,28 @@ async def test_native_and_web_use_the_same_durable_revision(tmp_path, monkeypatc
         assert (await web("decline", review_id=current["review_id"]))["status"] == "rejected"
     finally:
         await service.close()
+
+
+async def test_web_preserves_adjacent_folder_ids_in_draft_history_and_receipt(desk):
+    desk.queue.adjacent_folders()
+    state = await desk.call("open", id=PLAN)
+    rid = state["review_id"]
+    assert [t["id"] for t in state["targets"]] == [str(LOW), str(HIGH)]
+    for target in ["0" + str(HIGH), "+" + str(HIGH), str(HIGH) + " ", str(2**63), True]:
+        with pytest.raises(SuiError, match="INVALID_REQUEST"):
+            await desk.call("revise", rid, indices=[0], action="copy", target=target)
+    result = await desk.call("revise", rid, indices=[0], action="copy", target=str(HIGH))
+    row = result["rows"][0]
+    assert row["original"]["target"] == str(LOW) and row["original"]["source"] == "11"
+    assert row["target"]["id"] == str(HIGH)
+    assert desk.queue.rows[0].change.target == HIGH
+    assert desk.queue.original[0].change.target == LOW
+    detail = (await desk.call("list"))["items"][0]["items"][0]
+    assert detail["source"] == "11" and detail["target"] == str(HIGH)
+    assert detail["original"]["target"] == str(LOW)
+    desk.queue.state, desk.queue.selected = "applied", [0]
+    receipt = await desk.call("status", result["review_id"])
+    assert receipt["items"] == [{"target": str(HIGH)}]
 
 
 async def test_least_recent_and_abandoned_reviews_are_retired_without_rejection(desk, monkeypatch):
@@ -553,7 +592,8 @@ def test_windows_every_deletion_has_its_own_default_no_dialog(monkeypatch):
     assert "摄影" not in prompts[1] and "课程" not in prompts[2]
 
 
-def test_windows_bridge_rechecks_edits_and_readonly_cannot_gain_write(tmp_path, monkeypatch):
+@pytest.fixture
+def desktop_bridge(monkeypatch):
     class Closing:
         def __iadd__(self, callback):
             self.close = callback
@@ -565,6 +605,26 @@ def test_windows_bridge_rechecks_edits_and_readonly_cannot_gain_write(tmp_path, 
         expose=lambda *fns: bridge.update({fn.__name__: fn for fn in fns}),
     )
     monkeypatch.setattr(approval, "shell", lambda *_: win)
+    return win, bridge
+
+
+def test_windows_bridge_preserves_adjacent_folder_ids(tmp_path, desktop_bridge):
+    win, bridge = desktop_bridge
+    queue = Queue(tmp_path)
+    queue.adjacent_folders()
+    checker = Checker(queue, lambda items: items[0].change.target == HIGH)
+    approval.approval_window(checker, request_id=PLAN)
+    assert bridge["proposal"]()["rows"][0]["original"]["target"] == str(LOW)
+    revised = bridge["revise"]([0], "copy", str(HIGH))
+    assert revised["rows"][0]["target"]["id"] == str(HIGH)
+    assert bridge["save_selection"]([0], 1)
+    receipt = bridge["execute"]([0])
+    assert receipt["status"] == "applied" and receipt["items"][0]["target"] == str(HIGH)
+    assert win.events.closing.close()
+
+
+def test_windows_bridge_rechecks_edits_and_readonly_cannot_gain_write(tmp_path, desktop_bridge):
+    win, bridge = desktop_bridge
     queue = Queue(tmp_path)
     approval.approval_window(Checker(queue))
     assert "execute" not in bridge and "revise" not in bridge

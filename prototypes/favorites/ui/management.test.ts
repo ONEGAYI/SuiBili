@@ -172,8 +172,8 @@ test('硬限制不上传，移除读取收藏同时收回关联权限，不自�
 })
 
 const record:Proposal={id:'abcdefgh-1234',status:'partial',client:'同名终端-X',created_at:1735689600,results:['copied','uncertain'],items:[
-  {action:'move',source:1,target:2,bvid:'BV1',reason:'整理课件',original:{action:'copy',source:1,target:3}},
-  {action:'delete_folder',source:4},
+  {action:'move',source:'1',target:'2',bvid:'BV1',reason:'整理课件',original:{action:'copy',source:'1',target:'3'}},
+  {action:'delete_folder',source:'4'},
 ]}
 test('按完整编号、来源和内容找回原单；复制与原定移动、未定项分别表述',()=>{
   for(const query of ['abcdefgh-1234','终端-x','整理课件','BV1','删除收藏夹','3'])assert.ok(matchReview(record,query))
@@ -186,6 +186,17 @@ test('按完整编号、来源和内容找回原单；复制与原定移动、�
   assert.equal(needsCheck({...record,status:'running'}),false)
   assert.equal(pendingReview({...record,results:['copied','applied']}),false)
   assert.equal(pendingReview({...record,status:'pending',results:[]}),true)
+})
+
+test('历史中同名大夹号按原建议和实际去向分别显示及检索',()=>{
+  const low='9007199254740992',high='9007199254740993'
+  const original={action:'move',source:'3',target:low,target_name:'同名夹'}
+  const item={...original,action:'copy',target:high,original}
+  assert.equal(describeChange(original),'移动 · #3 → 同名夹（#'+low+'）')
+  assert.equal(describeChange(item),'复制 · #3 → 同名夹（#'+high+'）')
+  const proposal={...record,items:[item]}
+  assert.ok(matchReview(proposal,high)&&matchReview(proposal,low))
+  assert.equal(matchReview({...proposal,items:[original]},high),false)
 })
 
 test('已读视频按来源夹区分同 BV，按标志而不是标题筛选失效',()=>{
