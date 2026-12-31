@@ -175,13 +175,15 @@ async def test_invalid_profile_never_grants_or_persists_a_session(desk, tmp_path
 
 
 @pytest.mark.parametrize(
-    "cause", ["cancel", "replace", "close", "timeout", "logout", "competition"]
+    "cause", ["cancel", "replace", "close", "timeout", "late", "logout", "competition"]
 )
-async def test_late_verified_response_cannot_commit(desk, tmp_path, cause):
+async def test_late_verified_response_cannot_commit(desk, tmp_path, cause, monkeypatch):
     manager, request = desk
+    clock = Mock(return_value=1_000)
+    monkeypatch.setattr("suibili.web.identity.monotonic", clock)
     if cause == "logout":
         await run(manager, request)
-    entered, release = asyncio.Event(), asyncio.Event()
+    entered, release, returned = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def platform(method, endpoint, **kwargs):
         if endpoint == "qr_start":
@@ -193,13 +195,10 @@ async def test_late_verified_response_cannot_commit(desk, tmp_path, cause):
             await release.wait()
         except asyncio.CancelledError:
             pass  # Simulate a result already delivered by a non-cancellable transport.
+        returned.set()
         return profile()
 
     request.side_effect = platform
-    if cause == "timeout":
-        manager_network = AsyncMock()
-        manager = Identity(tmp_path, transport=manager_network, timeout=0.08)
-        manager_network.request.side_effect = platform
     attempt = await manager.dispatch("auth.start", {}, FIRST)
     await asyncio.wait_for(entered.wait(), 2)
     if cause == "cancel":
@@ -211,8 +210,9 @@ async def test_late_verified_response_cannot_commit(desk, tmp_path, cause):
     elif cause == "close":
         await manager.close()
         manager = Identity(tmp_path, transport=AsyncMock())
-    elif cause == "timeout":
-        await asyncio.sleep(0.13)
+    elif cause in {"timeout", "late"}:
+        # Even when the event-loop timer has not run, the absolute cutoff wins.
+        clock.return_value += manager.timeout + (0 if cause == "timeout" else 1)
     elif cause == "logout":
         Session(tmp_path, AsyncMock()).logout()
     else:
@@ -220,6 +220,7 @@ async def test_late_verified_response_cannot_commit(desk, tmp_path, cause):
         competitor.transport.request.side_effect = [start(), approved("winner"), profile(456)]
         await competitor.login(lambda _: None)
     release.set()
+    await asyncio.wait_for(returned.wait(), 2)
     if cause in {"competition", "logout"}:
         with pytest.raises(SuiError, match="SESSION_BUSY"):
             await poll(manager, attempt)
@@ -230,6 +231,48 @@ async def test_late_verified_response_cannot_commit(desk, tmp_path, cause):
         assert Store(tmp_path).load().ticket == "winner"
     else:
         assert not Store(tmp_path).path.exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_expired_timer_cannot_be_swallowed_by_transport(desk, tmp_path, monkeypatch, legacy):
+    manager, request = desk
+    store = Store(tmp_path)
+    if legacy:
+        with store.locked():
+            store.save(Credentials(ticket="old", csrf="old", refresh_token="old", checked_at=1))
+    original = store.path.read_bytes() if legacy else None
+    clock = Mock(return_value=1_000)
+    monkeypatch.setattr("suibili.web.identity.monotonic", clock)
+    timer = asyncio.timeout(None)
+    cancelled = asyncio.Event()
+
+    async def platform(method, endpoint, **kwargs):
+        if endpoint == "qr_start":
+            return start()
+        if endpoint == "qr_poll":
+            return approved()
+        assert endpoint == "profile"
+        if legacy and kwargs["cookies"]["SESSDATA"] != "old":
+            return profile()
+        # Windows can dispatch a timer one clock tick early. Deliver the real
+        # timeout cancellation while the independent clock still reads 2 ms short.
+        clock.return_value += manager.timeout - 0.002
+        timer.reschedule(asyncio.get_running_loop().time())
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            cancelled.set()
+        return profile()
+
+    request.side_effect = platform
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "timeout", lambda delay: timer)
+        attempt = await manager.dispatch("auth.start", {}, FIRST)
+    await asyncio.wait_for(cancelled.wait(), 2)
+    assert timer.expired()
+    assert await manager.dispatch("auth.poll", attempt, FIRST) == {"status": "expired"}
+    assert await manager.dispatch("auth.status", {}, FIRST) == UNBOUND
+    assert (store.path.read_bytes() if store.path.exists() else None) == original
 
 
 async def test_revoke_each_browser_without_touching_other_accounts_or_shutdown(desk, tmp_path):

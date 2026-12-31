@@ -204,8 +204,13 @@ class Identity:
 
     async def _run(self, attempt: _Attempt) -> None:
         try:
-            async with asyncio.timeout(self.timeout):
+            async with asyncio.timeout(attempt.deadline - monotonic()) as timer:
                 candidate, mid = await self.session.scan(attempt.show, attempt.scanned)
+                # A timer can fire a clock tick early, and a transport can swallow
+                # its cancellation. Neither that signal nor the absolute cutoff
+                # (checked by live() and under the commit lock) may be ignored.
+                if timer.expired():
+                    raise TimeoutError
                 if not attempt.live():
                     return
                 # An old CLI login may predate note partitions. Prove the old
@@ -214,7 +219,12 @@ class Identity:
                     prior = self._browser(attempt.key)
                     if prior.stamp() != attempt.stamp:
                         raise SuiError("SESSION_BUSY")
-                    if prior.state.expired or await self.session.verified_mid(prior.state) != mid:
+                    if prior.state.expired:
+                        raise SuiError("ACCESS_DENIED")
+                    previous_mid = await self.session.verified_mid(prior.state)
+                    if timer.expired():
+                        raise TimeoutError
+                    if previous_mid != mid:
                         raise SuiError("ACCESS_DENIED")
                 self._commit(attempt, candidate, mid)
         except TimeoutError:

@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -128,11 +128,20 @@ class Session:
             raise SuiError("LOGIN_TIMEOUT")
         with self._store.locked():
             self._store.prepare_login()
+            deadline = monotonic() + timeout
+            task = asyncio.current_task()
+            cancellations = task.cancelling()
             try:
-                async with asyncio.timeout(timeout):
+                async with asyncio.timeout(timeout) as timer:
                     state, mid = await self.scan(show, on_scanned)
             except TimeoutError:
                 raise SuiError("LOGIN_TIMEOUT") from None
+            # A transport may deliver a completed response despite cancellation.
+            # Preserve explicit window cancellation separately from a timer expiry.
+            if task.cancelling() > cancellations:
+                raise asyncio.CancelledError
+            if timer.expired() or monotonic() >= deadline:
+                raise SuiError("LOGIN_TIMEOUT")
             state.note_space = self._store.partition(mid)
             self._store.save(state)
 

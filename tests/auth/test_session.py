@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -193,6 +193,49 @@ async def test_login_timeout_releases_lock_without_persisting_pending_key(sessio
         await auth.login(lambda _: None, timeout=0.02)
     auth.logout()
     assert not (tmp_path / "session.dpapi").exists()
+
+
+@pytest.mark.parametrize("cause", ["timer", "deadline", "window"])
+async def test_late_cli_scan_cannot_replace_the_old_login(session, tmp_path, monkeypatch, cause):
+    auth, request = session
+    request.side_effect = login_responses()
+    await auth.login(lambda _: None)
+    original = storage.Store(tmp_path).path.read_bytes()
+
+    clock = Mock(return_value=1_000)
+    monkeypatch.setattr("suibili.auth.session.monotonic", clock)
+    timer = asyncio.timeout(None)
+
+    async def platform(method, endpoint, **kwargs):
+        if endpoint == "qr_start":
+            return login_responses()[0]
+        if endpoint == "qr_poll":
+            return response({"code": 0, "refresh_token": "refresh"}, ticket="late")
+        assert endpoint == "profile"
+        if cause == "deadline":
+            clock.return_value += 180
+        else:
+            if cause == "timer":
+                timer.reschedule(asyncio.get_running_loop().time())
+            else:
+                asyncio.current_task().cancel()
+            try:
+                await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                pass  # The transport returns a valid profile despite cancellation.
+        return response({"isLogin": True, "mid": 456})
+
+    request.side_effect = platform
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "timeout", lambda delay: timer)
+        login = asyncio.create_task(auth.login(lambda _: None))
+        if cause == "window":
+            with pytest.raises(asyncio.CancelledError):
+                await login
+        else:
+            with pytest.raises(SuiError, match="^LOGIN_TIMEOUT$"):
+                await login
+    assert storage.Store(tmp_path).path.read_bytes() == original
 
 
 @pytest.mark.asyncio
