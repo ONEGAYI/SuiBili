@@ -85,3 +85,17 @@ def test_handoff_respects_selected_frontend(tmp_path, monkeypatch):
     assert desktop.request_review("a" * 32, tmp_path) == "web"
     monkeypatch.setattr(host, "ensure_running", lambda: {"error": "WEB_PORT_IN_USE"})
     assert desktop.request_review("a" * 32, tmp_path) == "unavailable"
+
+
+def test_native_review_does_not_inherit_host_binding(tmp_path, monkeypatch):
+    from suibili import desktop
+
+    (tmp_path / "config.toml").write_text('[review]\nmode="desktop"\n', "utf8")
+    monkeypatch.setenv("SUIBILI_MCP_CLIENT", "test-binding")
+    monkeypatch.setenv("SUIBILI_MCP_ACCESS", "media")
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
+    env = {}
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda args, **kw: env.update(kw["env"]))
+    assert desktop.request_review("b" * 32, tmp_path) == "requested"
+    assert env["SUIBILI_HOME"] == str(tmp_path)
+    assert not any(k.upper().startswith("SUIBILI_MCP_") for k in env)

@@ -14,6 +14,13 @@ from . import __version__, asr
 from .contracts import SuiError
 
 
+def owner_environment(home: Path) -> dict[str, str]:
+    """The host's client identity and grants are not owner-console settings."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SUIBILI_MCP_")}
+    env["SUIBILI_HOME"] = str(home)
+    return env
+
+
 class _Fields(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 

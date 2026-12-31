@@ -12,7 +12,7 @@ from pathlib import Path
 def request_review(plan_id: str, home: Path) -> str:
     """Select the owner UI, without passing any approval or authentication token."""
     from ..contracts import SuiError
-    from ..preferences import review_config
+    from ..preferences import owner_environment, review_config
 
     if not re.fullmatch(r"[0-9a-f]{32}", plan_id):
         return "unavailable"
@@ -30,7 +30,7 @@ def request_review(plan_id: str, home: Path) -> str:
         subprocess.Popen(
             [str(pythonw), "-I", "-m", "suibili.desktop.approval", plan_id],
             cwd=pythonw.parent,
-            env={**os.environ, "SUIBILI_HOME": str(home)},
+            env=owner_environment(home),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

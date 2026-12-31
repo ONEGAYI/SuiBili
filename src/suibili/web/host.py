@@ -17,7 +17,7 @@ from filelock import FileLock, Timeout
 
 from suibili import __version__, app
 from suibili.contracts import SuiError
-from suibili.preferences import review_config
+from suibili.preferences import owner_environment, review_config
 
 _ADDRESS = "127.0.0.1"
 
@@ -118,11 +118,10 @@ def _start(home: Path) -> dict:
         options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         options["start_new_session"] = True
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SUIBILI_MCP_")}
     proc = subprocess.Popen(
         [sys.executable, "-I", "-m", "suibili.web"],
         cwd=sys.prefix,
-        env={**env, "SUIBILI_HOME": str(home)},
+        env=owner_environment(home),
         close_fds=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

@@ -87,7 +87,10 @@ async def _library(data: dict) -> dict:
         or (cursor is not None and not isinstance(cursor, str))
     ):
         raise SuiError("INVALID_REQUEST")
-    return await service.list_videos(source="favorites", target=target, cursor=cursor, limit=40)
+    result = await service.list_videos(source="favorites", target=target, cursor=cursor, limit=40)
+    if "items" in result:
+        result["has_more"] = bool(result.get("next_cursor"))
+    return result
 
 
 async def _body(request: Request) -> dict:

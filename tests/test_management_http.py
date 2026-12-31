@@ -128,3 +128,12 @@ async def test_browser_review_has_its_own_sanitized_trace(tmp_path, browser):
     rows = diagnostics.recent(tmp_path)
     assert [row["source"] for row in rows] == ["web", "web"]
     assert "b" * 32 not in str(rows) and "a" * 64 not in str(rows)
+
+
+async def test_library_cursor_reports_more_without_an_extra_read(browser, monkeypatch):
+    client, _, _ = browser
+    result = AsyncMock(return_value={"items": [], "next_cursor": "page-two"})
+    monkeypatch.setattr("suibili.app.list_videos", result)
+    response = await client.post("/api/library.list", headers=HEADERS, json={})
+    assert response.json() == {"items": [], "next_cursor": "page-two", "has_more": True}
+    result.assert_awaited_once()
