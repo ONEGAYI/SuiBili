@@ -89,18 +89,24 @@ def page_agrees(info: object, mid: int, target: int, scope: Scope) -> bool:
     )
 
 
+async def _live_directory(auth, cookies):
+    from . import app, library
+
+    api = app.Api(app.Network(), cookies)
+    with app.track_expiry(cookies, auth.expire_if_current):
+        async with api.pool():
+            return await library.folder_index(api)
+
+
 async def check_changes(changes) -> None:
     """Validate the entire proposal against one fresh directory, before enqueueing."""
-    from . import app, library
+    from . import app
 
     if not diagnostics.is_mcp():
         raise SuiError("ACCESS_DENIED")
     app._grant("favorite_proposals")
     auth, cookies = await app._access("favorites")
-    api = app.Api(app.Network(), cookies)
-    with app.track_expiry(cookies, auth.expire_if_current):
-        async with api.pool():
-            mid, rows = await library.folder_index(api)
+    mid, rows = await _live_directory(auth, cookies)
     visible = visible_folders(mid, rows, current_scope())
     for change in changes:
         for fid in (change.source, getattr(change, "target", None)):
@@ -110,3 +116,41 @@ async def check_changes(changes) -> None:
             row = visible[change.source]
             if not row["attr"] & 2 or row.get("is_kid_playlist"):
                 raise SuiError("ACCESS_DENIED")
+
+
+async def reveal_targets(receipt, searches, recent):
+    """Enrich a final MCP delivery only. Never authorize from a cached positive result."""
+    from . import app
+    from .favorite_drafts import Inbox
+
+    if receipt.get("status") not in {"applied", "partial", "uncertain"}:
+        return receipt
+    if receipt.get("error") in {
+        "RATE_LIMITED",
+        "SESSION_EXPIRED",
+        "LOGIN_REQUIRED",
+        "ACCESS_DENIED",
+    }:
+        return receipt
+    if not any(
+        row["verified"] and row["action"] in ("add", "move", "copy")
+        for row in receipt.get("items", ())
+    ):
+        return receipt
+    try:
+        auth, cookies = await app._access("favorites")
+        ticket = cookies["SESSDATA"]
+        space = await auth.note_space(expected_ticket=ticket)
+        searches.bind(
+            ticket, app._library_grants(), generation=generation(), favorites=current_scope()
+        )
+        # Refresh the same directory used by list/search, but only after
+        # authorization and the receipt's write invalidation. No per-row reads.
+        with searches.reading("favorites", recent) as cache:
+            mid, rows = await _live_directory(auth, cookies)
+            mcp_access.recheck()
+            visible = {row["id"] for row in cache.remember_directory(mid, rows)}
+    except SuiError as exc:
+        # A failed visibility check does not undo already verified changes.
+        return dict(receipt, partial_error=exc.code)
+    return Inbox(app.home(), space).status(receipt["id"], visible=visible)

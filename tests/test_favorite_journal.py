@@ -186,9 +186,10 @@ async def test_receipt_uses_actual_action_and_current_private_grant(box, origin)
         expected = dict(action="copy", verified=True, result="applied")
         assert box.status(key)["items"] == [expected]
         grants.add("favorites_private")
-        assert box.status(key)["items"] == [dict(expected, target=33)]
+        assert box.status(key)["items"] == [expected]  # No live directory evidence.
+        assert box.status(key, visible={33})["items"] == [dict(expected, target=33)]
         grants.remove("favorites_private")
-        assert box.status(key)["items"] == [expected]
+        assert box.status(key, visible={33})["items"] == [expected]
         actor[0] = CONNECTION
         with pytest.raises(SuiError, match="INVALID_REQUEST"):
             box.status(key)
@@ -477,7 +478,8 @@ async def test_public_edit_visible_without_private_grant(box, origin):
     await view.revise([0], target=44)
     await view.execute([0])
     with diagnostics.mcp_call():
-        assert box.status(key)["items"] == [
+        assert "target" not in box.status(key)["items"][0]
+        assert box.status(key, visible={44})["items"] == [
             dict(action="move", result="applied", verified=True, target=44)
         ]
 
