@@ -10,25 +10,37 @@ from pathlib import Path
 
 
 def request_review(plan_id: str, home: Path) -> str:
-    """Hand a single pending ID to the installed GUI, without inheriting MCP pipes."""
+    """Return the chosen surface or a controlled cause; never pass owner credentials."""
+    from ..contracts import SuiError
+    from ..preferences import owner_environment, review_config
+
     if not re.fullmatch(r"[0-9a-f]{32}", plan_id):
         return "unavailable"
     try:
-        if not probe()["ready"]:
-            return "unavailable"
+        mode = review_config(home).mode
+        native = probe() if mode == "desktop" or mode == "auto" and os.name == "nt" else None
+        if not native or not (native["ready"] and native["interactive"]):
+            if mode == "desktop":
+                return "DESKTOP_UNAVAILABLE"
+            from ..web.host import ensure_running
+
+            web = ensure_running()
+            return "web" if web.get("url") else web.get("error", "WEB_UNAVAILABLE")
         pythonw = Path(sys.executable).with_name("pythonw.exe")
         subprocess.Popen(
             [str(pythonw), "-I", "-m", "suibili.desktop.approval", plan_id],
             cwd=pythonw.parent,
-            env={**os.environ, "SUIBILI_HOME": str(home)},
+            env=owner_environment(home),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
+    except SuiError:
+        return "REVIEW_CONFIG_ERROR"
     except (OSError, ValueError, ImportError):
-        return "unavailable"
+        return "DESKTOP_UNAVAILABLE"
     return "requested"
 
 
@@ -61,6 +73,21 @@ def _webview2():
     return False
 
 
+def _interactive() -> bool:
+    if os.name != "nt" or os.environ.get("SSH_CONNECTION"):
+        return False
+    try:
+        import win32service as ws
+    except ImportError:
+        return False
+    try:
+        station = ws.GetProcessWindowStation()
+        flags = ws.GetUserObjectInformation(station, ws.UOI_FLAGS)
+        return bool(flags["Flags"] & ws.WSF_VISIBLE)
+    except (OSError, ws.error):
+        return False
+
+
 def probe():
     page = Path(__file__).with_name("index.html")
     html = page.read_text("utf8") if page.is_file() else ""
@@ -72,7 +99,12 @@ def probe():
         pywebview=find_spec("webview") is not None and find_spec("clr") is not None,
         webview2=_webview2(),
     )
-    return {**info, "ready": all(info.values()), "writes_enabled": False}
+    return {
+        **info,
+        "ready": all(info.values()),
+        "interactive": _interactive(),
+        "writes_enabled": False,
+    }
 
 
 def _shortcuts():

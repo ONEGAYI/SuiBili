@@ -8,6 +8,7 @@ from time import monotonic
 
 from suibili import library
 from suibili.contracts import ReadingApi, SuiError
+from suibili.favorite_access import Scope, folder_visibility, page_agrees, visible_folders
 
 from .native import avatar
 from .pages import natural, text
@@ -92,6 +93,7 @@ class _HistoryPosition:
 class _Folder:
     title: str
     count: int | None
+    visibility: str | None
 
 
 @dataclass
@@ -116,9 +118,11 @@ def _membership_changed(old: Batch, new: Batch) -> bool:
 class LibraryCache:
     """Owned by one authenticated account in one MCP session."""
 
-    def __init__(self):
+    def __init__(self, scope: Scope = Scope.PUBLIC):
         self._pages: OrderedDict[tuple, _CachedPage] = OrderedDict()
-        self._public: dict[int, _Folder] | None = None
+        self.scope = scope
+        self._mid: int | None = None
+        self._folders: dict[int, _Folder] | None = None
         self._directory_time = 0.0
         self.revision = 0
 
@@ -130,8 +134,14 @@ class LibraryCache:
     def invalidate_favorites(self) -> None:
         """Drop both the directory and its pages after an approved library change."""
         self._prune_favorites(())
-        self._public = None
+        self._folders = None
+        self._mid = None
         self.revision += 1
+
+    def restrict(self, scope: Scope) -> None:
+        if self.scope != scope:
+            self.invalidate_favorites()
+            self.scope = scope
 
     def discard(self, scope: str) -> None:
         if scope == "favorites":
@@ -141,35 +151,36 @@ class LibraryCache:
                 if key[0] == scope:
                     del self._pages[key]
 
-    def remember_directory(self, mid: int, rows: list[dict]) -> None:
-        # Missing flags, a different owner or duplicate IDs cannot prove visibility.
-        public = {}
-        seen = set()
-        for row in rows:
-            key = row.get("id")
-            if type(key) is not int or not 0 < key < 2**63:
-                continue
-            if key in seen:
-                public.pop(key, None)
-                continue
-            seen.add(key)
-            owner = row.get("mid", mid)
-            if type(owner) is not int or owner != mid:
-                continue
-            if library.folder_visibility(row.get("attr")) == "public":
-                public[key] = _Folder(text(row.get("title"), 256), natural(row.get("media_count")))
-        old = self._public
-        if old is not None and list(public.items()) != list(old.items()):
+    def remember_directory(self, mid: int, rows: list[dict]) -> list[dict]:
+        try:
+            visible = visible_folders(mid, rows, self.scope)
+        except SuiError:
+            self.invalidate_favorites()
+            raise
+        folders = {
+            key: _Folder(
+                text(row.get("title"), 256),
+                natural(row.get("media_count")),
+                folder_visibility(row.get("attr")),
+            )
+            for key, row in visible.items()
+        }
+        old = self._folders
+        if old is not None and (self._mid != mid or list(folders.items()) != list(old.items())):
             self.revision += 1
-        self._prune_favorites({k for k in public if old is None or public[k] == old.get(k)})
-        self._public = public
+        self._prune_favorites(
+            {k for k in folders if self._mid == mid and old and folders[k] == old.get(k)}
+        )
+        self._mid = mid
+        self._folders = folders
         self._directory_time = monotonic()
+        return list(visible.values())
 
     async def folders(self, api: ReadingApi, *, first: bool) -> dict[int, _Folder]:
         # A traversal uses one directory. A new search can reuse a recent list read.
-        if self._public is None or (first and monotonic() - self._directory_time >= 60):
+        if self._folders is None or (first and monotonic() - self._directory_time >= 60):
             self.remember_directory(*await library.folder_index(api))
-        return self._public
+        return self._folders
 
     def remember_folder(
         self,
@@ -181,19 +192,12 @@ class LibraryCache:
         *,
         listing: library.CollectionListing | None = None,
     ) -> Batch | None:
-        # A page may contradict a previously public directory (e.g. visibility changed).
-        if info is not None and (
-            not isinstance(info, dict)
-            or type(info.get("id", target)) is not int
-            or info.get("id", target) != target
-            or ("attr" in info and library.folder_visibility(info["attr"]) != "public")
-        ):
-            if self._public is not None and target in self._public:
-                del self._public[target]
-                self.revision += 1
-            self._prune_favorites(self._public or ())
+        if self._folders is None or self._mid is None or target not in self._folders:
             return None
-        if self._public is not None and target not in self._public:
+        if not page_agrees(info, self._mid, target, self.scope):
+            del self._folders[target]
+            self.revision += 1
+            self._prune_favorites(self._folders)
             return None
         videos = [r for r in rows if r.get("type", 2) == 2]
         # Only a truly empty raw page counts toward the broken has_more guard.
@@ -246,10 +250,10 @@ class LibraryCache:
 
 
 async def _favorites(api: ReadingApi, q: Query, position, cache: LibraryCache, remember) -> Batch:
-    public = await cache.folders(api, first=position is None)
-    if any(fid not in public for fid in q.folder_ids):
+    visible = await cache.folders(api, first=position is None)
+    if any(fid not in visible for fid in q.folder_ids):
         raise SuiError("ACCESS_DENIED")
-    folders = q.folder_ids or tuple(public)
+    folders = q.folder_ids or tuple(visible)
     if not folders:
         return Batch([])
     target, start, empty_pages = position or (folders[0], 0, 0)
@@ -271,7 +275,7 @@ async def _favorites(api: ReadingApi, q: Query, position, cache: LibraryCache, r
     # The page cache belongs to one folder, not to one query's folder ordering.
     result = deepcopy(page)
     for item in result.items:
-        item["match"].update(media_id=target, folder_title=public[target].title)
+        item["match"].update(media_id=target, folder_title=visible[target].title)
     if result.next_position is not None:
         following, empty = result.next_position
         empty_pages = library.count_empty_pages(empty_pages, empty=empty)

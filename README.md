@@ -15,7 +15,9 @@
 
 现在，你也可以带上平时聊得来的 Agent 一起逛 B 站。丢条链接过去，聊聊某个镜头，看看弹幕是不是跟你笑在了同一秒。
 
-[交给 Agent 安装](INSTALL.md) · [一起逛逛](#demo) · [收藏与笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
+[交给 Agent 安装](INSTALL.md) · [单手机与 Linux](INSTALL.md#mobile) · [一起逛逛](#demo) · [收藏与笔记](#workflow) · [三步上手](#start) · [连接 Codex](#codex) · [完整教程](src/suibili/tutorial.md) · [更新日志](CHANGELOG.md)
+
+> **升级到 v1.0.0**：MCP 的 `favorites` 只读本人公开夹，Windows 旧配置也一样。要让某个 Agent 读私密夹，请另授 `favorites_private`。本人在管理台或 Windows「03 真实收藏」里仍能查看自己的全部收藏。
 
 <a id="demo"></a>
 
@@ -43,7 +45,7 @@ SuiBili 可以接到支持本地 MCP 的 Agent 上，也能直接在命令行用
 
 搜索结果带封面链接。授予 `media` 权限后，Agent 可以一次看整页封面，每张拼图最多 9 格，跨图连续编号，还能单独放大一张。示例见 `suibili help covers`。
 
-查个人列表需本人登录并分别授权：历史 `history`、收藏 `favorites`、稍后再看 `toview`。其中，收藏搜索只覆盖公开夹。同一视频合并展示，保留收藏位置和历史里的分 P、观看进度。示例见 `suibili help search`。
+查个人列表需本人登录并分别授权：历史 `history`、收藏 `favorites`、稍后再看 `toview`。即使已授权私密夹，也能用 `public_only=true` 限定本次只搜公开夹。同一视频合并展示，保留收藏位置和历史里的分 P、观看进度。示例见 `suibili help search`。
 
 </details>
 
@@ -53,7 +55,9 @@ SuiBili 可以接到支持本地 MCP 的 Agent 上，也能直接在命令行用
 
 > 帮我把默认收藏夹里的绘画课挑出来，准备挪到我建好的「学画画」里。拿不准的先留着。
 
-登录并授权后，Agent 提交一张清单，Windows 会自动打开[收藏审批台](prototypes/favorites/README.md)。按操作或去向切换标签，勾选会保留。点「已勾选」核对全部选择，由你在系统窗口一次确认。关窗后让它重开原单，没变的勾选还在。
+登录并授权后，Agent 提交一张清单。Windows 桌面会打开[收藏审批台](prototypes/favorites/README.md)。按去向切换标签，勾选会保留。点「已勾选」核对全部选择，由你在系统窗口确认。关窗后让它重开原单，没变的勾选还在。
+
+**只有一部手机**？如果 Agent 在手机里的 Linux 环境运行，浏览器能直达引擎的回环地址，就可以使用本机 Web 管理台。用同一部手机打开本机管理台，保存登录码，切到哔哩哔哩「扫一扫 → 相册」确认，再回浏览器核对提案。你可以把「移动」改成「复制」，删夹要逐夹确认。[安装与首次登录](INSTALL.md#mobile)列出了仍需本人真机验证的步骤。
 
 挑节没看完的课，接着聊：
 
@@ -84,7 +88,7 @@ SuiBili 可以接到支持本地 MCP 的 Agent 上，也能直接在命令行用
 | 想做什么 | 需要什么 |
 | --- | --- |
 | 安装并读公开文字 | Python 3.11+、uv；从 Git 地址安装另需 Git |
-| 读本人历史、使用账号字幕、整理收藏 | Windows、本机登录和手机上的哔哩哔哩 App；审批台需 WebView2 |
+| 读本人历史、使用账号字幕、整理收藏 | 本机登录和哔哩哔哩 App；Linux 或 Windows 用本机 Web，Windows 原生审批台另需 WebView2 |
 | 截图和识别画面文字 | PATH 中的 FFmpeg；识字需 Windows 中文 OCR |
 
 **第一步 · 接上你常用的 Agent**。填入支持本地 MCP（stdio）的客户端名称，把这段话发给能在本机安装软件的 Agent：
@@ -104,15 +108,15 @@ https://github.com/ONEGAYI/SuiBili
 <details>
 <summary>自己安装发布版或 main 分支，在命令行试读</summary>
 
-**安装发布版**。推荐 Windows。用 uv 安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包，已含 Windows 收藏审批台。不用另装播放器、浏览器插件或 Node.js。
+**安装发布版**。用 uv 安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包，已含本机 Web 管理台和 Windows 收藏审批台。不用另装播放器、浏览器插件或 Node.js。
 
 ```powershell
-uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v0.9.1/suibili-0.9.1-py3-none-any.whl
+uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v1.0.0/suibili-1.0.0-py3-none-any.whl
 suibili --version
 suibili doctor
 ```
 
-**从 main 分支安装**。装好 Git，用下面这行替代上面的 `uv tool install`。升级前先关闭审批台并暂停各客户端的 SuiBili 服务。
+**从 main 分支安装**。装好 Git，用下面这行替代上面的 `uv tool install`。升级前先按[安装清单](INSTALL.md)停服。装好后运行 `suibili desk --help` 检查是否有 `web` 和 `web-stop`。
 
 ```powershell
 uv tool install --python 3.13 "git+https://github.com/ONEGAYI/SuiBili.git@main"
@@ -149,7 +153,7 @@ suibili find $word
 <details>
 <summary>更新、开发、语音识别与排错</summary>
 
-**升级已安装的工具**：关闭审批台并暂停各客户端的 SuiBili 服务，把手动安装命令的 `uv tool install` 换成 `uv tool install --reinstall`，后面保留新版的完整链接。用 `suibili --version` 确认版本，Windows 上再运行 `suibili desk check` 和 `suibili desk shortcuts`，然后重载服务。命令找不到时，用 `uv tool dir --bin` 查看安装位置。
+**升级已安装的工具**：先按[安装清单](INSTALL.md)停服、保留回退资料。把手动安装命令的 `uv tool install` 换成 `uv tool install --reinstall`，后面保留新版的完整链接。用 `suibili --version` 确认版本，Windows 上再运行 `suibili desk check` 和 `suibili desk shortcuts`，然后重载服务。命令找不到时，用 `uv tool dir --bin` 查看安装位置。
 
 **从源码安装**：在仓库根目录运行 `uv tool install .`，更新源码后用 `uv tool install --reinstall .`。开发与测试使用项目虚拟环境：
 
@@ -192,13 +196,13 @@ codex mcp add suibili -- $mcp
 codex mcp add suibili --env SUIBILI_MCP_ACCESS=history,content,media,notes -- $mcp
 ```
 
-**整理收藏**。同时授予读收藏和提建议两项权限：
+**整理收藏**。同时授予读收藏和提建议两项权限。以下配置只覆盖本人公开夹；旧版 `favorites` 可能读到私密夹。
 
 ```powershell
 codex mcp add suibili -- $mcp --access "favorites,favorite_proposals"
 ```
 
-需要账号时，由你在本机运行 `suibili login` 扫码，无需把 Cookie 交给模型。
+需要账号时，由你在 Windows 运行 `suibili login` 扫码，或在本机管理台登录。不要把 Cookie 或登录码交给模型。
 
 **客户端不传环境变量时**，可以在已有服务的启动参数中指定权限。例如，只额外授权读收藏和语音识别：
 
@@ -208,6 +212,8 @@ args = ["--access", "favorites,asr"]
 ```
 
 先用 `suibili mcp --help` 确认安装版支持 `--access`。该参数覆盖环境变量，不合并。重启服务后，请助手调用 `bili_doctor`，查看 `mcp_access` 是否符合预期。`[]` 表示未授予额外权限；字段缺失时检查是否仍在运行旧版。
+
+以上是未登记客户端的启动授权。想按客户端随时授权、收回或跨会话回查提案，请先[登记可信宿主](INSTALL.md#clients)。登记后以管理台保存的当前账号授权为准，原启动参数不再补回已撤权限。
 
 其他客户端也可用 `suibili mcp --access favorites,asr`。只给可信客户端开放权限：工具返回的文字会进入客户端上下文。MCP 不负责扫码、续期或注销。
 
@@ -225,21 +231,22 @@ args = ["--access", "favorites,asr"]
 | 个人列表、站内搜索 | list、search、uploads、popular | bili_list、bili_search |
 | 跨列表查视频、筛选发布者 | 用 `suibili help search` 查看示例 | bili_search（scopes、uploader_ids）、bili_search_uploaders |
 | 看视频封面 | 列表及 video 返回 cover_url | bili_covers（单张或编号拼图） |
-| 收藏整理 | [suibili desk](prototypes/favorites/README.md) | bili_fav_propose、bili_fav_open、bili_fav_status（默认不注册） |
+| 本机管理台与授权申请 | suibili desk web、suibili desk web-stop | bili_access_request、bili_access_status（须绑定客户端） |
+| 收藏整理 | [suibili desk](prototypes/favorites/README.md) | bili_fav_propose、bili_fav_open、bili_fav_status（需授权） |
 | 评论、弹幕 | comments、danmaku | bili_comments、bili_danmaku |
 | 取图、音轨和本地转写 | media、transcribe | bili_media、bili_transcribe |
 | 保存与检索 | note、find | bili_note、bili_find |
 
-登录、退出、查看日志、导出教程文件和重建索引只在 CLI 操作。用 `suibili help --export ".\SuiBili-教程.md"` 保存完整教程，已有同名文件不会被覆盖。
+登录和退出由本人操作。查看日志、导出教程文件和重建索引用 CLI。用 `suibili help --export ".\SuiBili-教程.md"` 保存完整教程，已有同名文件不会被覆盖。
 
 </details>
 
 ## 使用前知道这几件事
 
-- 默认只读 B 站。审批台的系统确认仅授权本次勾选项；MCP 能打开窗口、查询结果，不能代为批准。请只处理有权使用的内容。
+- 默认只读 B 站。本人确认仅授权本次勾选的最终方案；MCP 能提建议、查结果，不能代为批准。请只处理有权使用的内容。
 - 图文导出一次最多十分钟，长课请按章分段。OCR 可能漏字或认错，重要词请回看原图。
 - 笔记保存在本机，默认不接入你的外部笔记库。分享 Markdown 时记得带上 `images/`，并检查内容是否适合公开。
-- 账号与匿名笔记分区保存。登录态与真实收藏提案受 Windows 用户级保护，笔记和图片本身是可读文件。
+- 账号与匿名笔记分区保存。登录态与真实提案在 Windows 使用用户级 DPAPI，Linux 默认用本机密钥加密。笔记和图片本身是可读文件。
 
 | 接下来想做什么 | 文档 |
 | --- | --- |
@@ -247,7 +254,7 @@ args = ["--access", "favorites,asr"]
 | 了解选帧和互证判据 | [智能画面](docs/v04-contract.md) |
 | 手写批注、导入已有笔记、重建索引 | [图文笔记和中文检索](docs/v05-contract.md) |
 | 记录变更、预览发布说明、发布新版本 | [发布指南](docs/release.md) |
-| 了解无桌面环境下的登录、授权与审批设计 | [跨平台与本地 Web 管理台规格（规划中）](docs/headless-management-spec.md) |
+| 了解无桌面环境下的登录、授权与审批设计 | [跨平台与本地 Web 管理台规格](docs/headless-management-spec.md) |
 | 查开发约定 | [路线图](docs/roadmap.md) · [账号](docs/v01-contract.md) · [阅读](docs/v02-contract.md) · [媒体](docs/v03-contract.md) |
 
 SuiBili 基于 agy-bili 开发，采用 [MIT 许可](LICENSE)。[上游快照](reference/agy-bili/) 仅供参考，不是安装入口。

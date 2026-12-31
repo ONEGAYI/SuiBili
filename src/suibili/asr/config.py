@@ -120,6 +120,8 @@ def load_config(path: Path | None = None) -> AsrConfig:
         with path.open("rb") as stream:
             document = tomllib.load(stream)
         if "asr" not in document:
+            if document.keys() & {"review", "media", "credentials"}:
+                return AsrConfig()
             raise SuiError("asr_config_missing_section")
         return AsrConfig.model_validate(document["asr"])
     except FileNotFoundError:

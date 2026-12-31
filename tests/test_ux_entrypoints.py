@@ -104,6 +104,11 @@ async def test_partial_list_keeps_sealed_cursor_and_reports_throttle_in_logs(hom
     starts = []
 
     def throttled(req):
+        if req.url.path == "/x/web-interface/nav":
+            return httpx.Response(200, json={"code": 0, "data": {"mid": 42, "isLogin": True}})
+        if req.url.path == "/x/v3/fav/folder/created/list-all":
+            folder = {"id": 11, "mid": 42, "attr": 2}
+            return httpx.Response(200, json={"code": 0, "data": {"list": [folder]}})
         assert req.method == "GET" and req.url.path == "/x/v3/fav/resource/list"
         p = req.url.params
         size = int(p["ps"])

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 from suibili.contracts import SuiError
 from suibili.cursors import PrivateCursors
+from suibili.favorite_access import Scope
 
 from .personal import LibraryCache
 from .search_flow import SearchFlow
@@ -13,40 +14,57 @@ from .search_types import PERSONAL
 
 
 class SearchSession:
-    def __init__(self):
+    def __init__(self, *, fixed_login: bool = False):
         self.lock = asyncio.Lock()
+        self._fixed_login = fixed_login
         self.public = SearchFlow()
         self.discovery = {}
         self.uploaders = {}
         self.private = SearchFlow()
         self.invalidate()
 
-    def invalidate(self):
+    def invalidate(self, favorites: Scope = Scope.PUBLIC):
         # Keep the flow object: an in-flight mixed query may still have public hits to emit.
         for name in PERSONAL:
             self.private.invalidate(name)
-        self.library = LibraryCache()
+        self.library = LibraryCache(favorites)
         self._revision = self.library.revision
         self._marker = None
         self._grants = frozenset()
-        self._completed = deque(maxlen=24)  # Same retention as the local inbox.
+        self._completed = deque(maxlen=24)  # Avoid repeated invalidation on terminal polls.
 
-    def bind(self, ticket: str | None, grants: frozenset[str]) -> LibraryCache:
+    def same_login(self, ticket: str, generation: str) -> bool:
+        if not self._marker:
+            return False
+        try:
+            PrivateCursors(ticket, f"search-session:{generation}").open(self._marker)
+        except SuiError:
+            return False
+        return True
+
+    def bind(
+        self,
+        ticket: str | None,
+        grants: frozenset[str],
+        *,
+        generation: str = "",
+        favorites: Scope | None = None,
+    ) -> LibraryCache:
         # Check identity without retaining the ticket, its derived key, or an API client.
         if not ticket:
             if self._marker is not None:
                 self.invalidate()
             return self.library
-        scope = PrivateCursors(ticket, "search-session")
-        if self._marker and grants == self._grants:
-            try:
-                scope.open(self._marker)
-            except SuiError:
-                pass
-            else:
-                return self.library
-        self.invalidate()
-        self._marker = scope.seal("search")
+        if grants == self._grants and self.same_login(ticket, generation):
+            if favorites is not None:
+                self.library.restrict(favorites)
+                self.check_directory()
+            return self.library
+        if self._fixed_login and self._marker:
+            # A local preview is one owner's view, never a merge of two logins.
+            raise SuiError("SESSION_EXPIRED")
+        self.invalidate(favorites or Scope.PUBLIC)
+        self._marker = PrivateCursors(ticket, f"search-session:{generation}").seal("search")
         self._grants = grants
         return self.library
 
@@ -60,21 +78,25 @@ class SearchSession:
                 self.invalidate()
                 if recent is not None:
                     recent.clear()
-            elif exc.code == "ACCESS_DENIED":
+            elif exc.code == "ACCESS_DENIED" or (
+                scope == "favorites" and exc.code == "BAD_RESPONSE"
+            ):
                 self.library.discard(scope)
                 self.private.invalidate(scope)
                 if scope == "favorites" and recent is not None:
                     recent.clear()
             raise
         finally:
-            if scope == "favorites":
-                self.check_directory()
+            if scope == "favorites" and self.check_directory() and recent is not None:
+                recent.directory = None
 
-    def check_directory(self):
+    def check_directory(self) -> bool:
         # A page tail can contain favorites even when the next fetch would be local.
         if self._revision != self.library.revision:
             self.private.invalidate("favorites")
             self._revision = self.library.revision
+            return True
+        return False
 
     def observe_receipt(self, result: dict) -> bool:
         """Discard pre-write data, but not fresh reads between polls of a final receipt."""

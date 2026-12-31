@@ -2,10 +2,7 @@
 
 import asyncio
 import base64
-import os
-import sys
 from dataclasses import dataclass
-from pathlib import Path
 from threading import Event, Lock, Thread
 
 from PIL import Image
@@ -13,6 +10,9 @@ from PIL import Image
 from suibili import app, diagnostics
 from suibili.contracts import SuiError
 from suibili.covers import fetch_image
+from suibili.explore.session import SearchSession
+from suibili.favorite_access import generation
+from suibili.favorite_hints import RecentFavorites
 from suibili.network import Api, Network
 
 
@@ -43,8 +43,10 @@ async def _page(call, args):
     except Exception:
         # Transport failures can include private request text. Keep the cursor for a retry.
         raise SuiError("NETWORK_ERROR") from None
-    data = reply.structuredContent
-    if reply.isError or not data or data.get("error"):
+    # The local reader returns a dictionary. The offline preview fixture also
+    # supports replaying previously captured structured pages.
+    data = reply if isinstance(reply, dict) else reply.structuredContent
+    if getattr(reply, "isError", False) or not data or data.get("error"):
         raise SuiError((data or {}).get("error", "BAD_RESPONSE"))
     if data.get("next_cursor") and data["next_cursor"] == args.get("cursor"):
         raise SuiError("BAD_RESPONSE")
@@ -89,6 +91,7 @@ class Feed:
         self._wake = asyncio.Event()
         self._serial = 0
         self._active = None
+        self.dismiss = None
 
     async def collect(self, call, pause=0.55):
         """Read the folder directory only. A directory entry is not consent to open it."""
@@ -153,6 +156,8 @@ class Feed:
             error = data.get("partial_error")
         except SuiError as exc:
             data, error = None, exc.code
+        if error in {"LOGIN_REQUIRED", "SESSION_EXPIRED"}:
+            raise SuiError(error)
         with self._guard:
             # Discard late pages after a pause, switch or close. Throttling is global.
             current = serial == self._serial and not self.stopped.is_set()
@@ -161,12 +166,25 @@ class Feed:
             if error and (current or error == "RATE_LIMITED"):
                 self._fail(SuiError(error).code)
 
-    async def serve(self, call, pause=0.55):
-        """Keep a single stdio session; sleep between explicit folder requests."""
+    async def serve(self, call, pause=0.55, *, check_login=None):
+        """Keep one local reader; sleep between explicit folder requests."""
         self._loop = asyncio.get_running_loop()
-        await self.collect(call, pause=0)  # Directory continuations come from the MCP cache.
+        await self.collect(call, pause=0)  # Directory continuations reuse the local projection.
         while not self.stopped.is_set():
-            await self._wake.wait()
+            if check_login is None:
+                await self._wake.wait()
+            else:
+                # A preview may sit idle while the CLI or a browser signs out.
+                # Consult local state only; never poll the platform in the background.
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=2)
+                except TimeoutError:
+                    try:
+                        await check_login()
+                    except SuiError as exc:
+                        if exc.code != "SESSION_BUSY":
+                            raise
+                    continue
             self._wake.clear()
             while not self.stopped.is_set():
                 with self._guard:
@@ -186,33 +204,45 @@ class Feed:
             self._loop.call_soon_threadsafe(self._wake.set)
 
     async def read(self):
-        from mcp import ClientSession, StdioServerParameters
-        from mcp.client.stdio import stdio_client
+        # The owner's read-only window never starts or impersonates an MCP host.
+        recent = RecentFavorites()
+        searches = SearchSession(fixed_login=True)
 
-        env = {"PYTHONUTF8": "1"}
-        if os.environ.get("SUIBILI_HOME"):
-            env["SUIBILI_HOME"] = os.environ["SUIBILI_HOME"]
-        params = StdioServerParameters(
-            command=str(Path(sys.executable).with_name("python.exe")),
-            args=["-I", "-B", "-m", "suibili", "mcp", "--access", "favorites"],
-            env=env,
-        )
+        async def check_login():
+            cookies = await app.session().cookies(refresh=False)
+            if not cookies:
+                raise SuiError("LOGIN_REQUIRED")
+            if not searches.same_login(cookies["SESSDATA"], generation()):
+                raise SuiError("SESSION_EXPIRED")
+
+        async def listing(_tool, args):
+            reply = await app.list_videos(**args, recent=recent, searches=searches)
+            if not reply.get("error"):
+                await check_login()
+            return reply
+
         try:
-            async with stdio_client(params) as (rd, wr), ClientSession(rd, wr) as client:
-                await client.initialize()
-                try:
-                    await self.serve(client.call_tool)
-                except SuiError as exc:
-                    self.error = exc.code
-                    self.rate_limited = exc.code == "RATE_LIMITED"
+            await self.serve(listing, check_login=check_login)
+        except SuiError as exc:
+            self.error = exc.code
+            self.rate_limited = exc.code == "RATE_LIMITED"
         except Exception:
             self.error = self.error or "NETWORK_ERROR"
         finally:
+            dismiss = None
             with self._guard:
                 self.stopped.set()
                 if self._active is not None:
                     self._fail(self.error or "NETWORK_ERROR")
+                if self.folders and self.error in {"LOGIN_REQUIRED", "SESSION_EXPIRED"}:
+                    self.folders.clear()
+                    self.rows.clear()
+                    self.keys.clear()
+                    self.cache.clear()
+                    dismiss = self.dismiss
                 self.finished = True
+            if dismiss:
+                dismiss()
 
     def _select(self, request):
         if not isinstance(request, dict) or "slot" not in request or "serial" not in request:
@@ -263,22 +293,25 @@ class Feed:
             async with limit:
                 if key not in self.cache and not self.stopped.is_set() and not self.rate_limited:
                     try:
-                        self.cache[key] = await thumbnail(network, key)
+                        image = await thumbnail(network, key)
+                        if not self.stopped.is_set():
+                            self.cache[key] = image
                     except SuiError as exc:
                         if exc.code == "RATE_LIMITED":
                             self.rate_limited = True
                             self.error = exc.code
-                        self.cache[key] = None
+                        if not self.stopped.is_set():
+                            self.cache[key] = None
 
         async with network.pool():
-            await asyncio.gather(*(fetch(key) for key in {self.keys[i] for i in ids} if key))
+            await asyncio.gather(*(fetch(key) for key in {self.keys.get(i) for i in ids} if key))
 
     def covers(self, ids):
         if not isinstance(ids, list) or len(ids) > 16:
             raise ValueError("INVALID_REQUEST")
         ids = [i for i in ids if isinstance(i, str) and i in self.keys]
         with self.lock:
-            if any(self.keys[i] and self.keys[i] not in self.cache for i in ids):
+            if any((key := self.keys.get(i)) and key not in self.cache for i in ids):
                 if self.plan_id:
                     with diagnostics.approval(app.home(), "review_covers", self.plan_id) as trace:
                         asyncio.run(self._images(ids))
@@ -288,13 +321,14 @@ class Feed:
                             )
                 else:
                     asyncio.run(self._images(ids))
-            return {i: self.cache.get(self.keys[i]) for i in ids}
+            return {i: self.cache.get(self.keys.get(i)) for i in ids}
 
 
 def preview_window(feed):
     from .window import shell
 
     win = shell("SuiBili  ·  真实收藏 / 只读")
+    feed.dismiss = win.destroy
     win.expose(feed.favorites, feed.covers)
     win.events.closing += feed.close
     return win

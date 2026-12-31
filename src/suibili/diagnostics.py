@@ -181,7 +181,7 @@ class _Review:
     window: str | None = None
 
     def receipt(self, result: dict, *, lookup: bool = False) -> None:
-        if result.get("window") in ("requested", "unavailable"):
+        if result.get("window") in ("requested", "unavailable", "web"):
             self.window = result["window"]
             if self.window == "unavailable":
                 self.code = "REVIEW_WINDOW_UNAVAILABLE"
@@ -246,7 +246,7 @@ class _Trace:
             row.update(plan=review.plan, outcome=review.outcome)
             if self.operation.startswith("review_"):
                 row.update(
-                    source="desktop",
+                    source="web" if _source.get() == "web" else "desktop",
                     requests=dict(review.requests),
                     writes_started=review.writes_started,
                 )
@@ -304,6 +304,17 @@ def mcp_call() -> Iterator[None]:
 
 def is_mcp() -> bool:
     return _source.get() == "mcp"
+
+
+@contextmanager
+def web_call() -> Iterator[None]:
+    if is_mcp():
+        raise SuiError("ACCESS_DENIED")
+    token = _source.set("web")
+    try:
+        yield
+    finally:
+        _source.reset(token)
 
 
 @contextmanager

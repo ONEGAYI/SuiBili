@@ -4,6 +4,7 @@ from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from secrets import token_urlsafe
+from weakref import ref
 
 from suibili.contracts import SuiError
 from suibili.cover_links import observed
@@ -152,6 +153,68 @@ def _merge(first: dict, other: dict) -> None:
                 first.when = other.when
 
 
+def _anonymous(card: dict) -> bool:
+    return all(match["scope"] in ("site", "popular") for match in card["matches"])
+
+
+class SearchPage(dict):
+    """Only cross-boundary merges need a second version of a card.
+
+    Filtering matches after merging is insufficient: a public hit may have borrowed
+    its description, cover or any other missing field from an account-only hit.
+    """
+
+    __slots__ = ("_query", "_overlaps", "_flow")
+
+    def __init__(self, query: Query):
+        super().__init__()
+        self._query = query
+        self._overlaps = {}
+        self._flow = None
+
+    def merge(self, first: dict, other: dict) -> None:
+        key = first["bvid"]
+        if key in self._overlaps:
+            if _anonymous(other):
+                _merge(self._overlaps[key], other)
+        else:
+            # Until the first overlap a card comes from just one side. Inspect
+            # one match, not an entire long list of history visits on every merge.
+            public_first = first["matches"][0]["scope"] in ("site", "popular")
+            if public_first != _anonymous(other):
+                source = first if public_first else other
+                self._overlaps[key] = observed(
+                    dict(source, matches=source["matches"].copy()), source.when
+                )
+        _merge(first, other)
+
+    def public_only(self, error: str) -> dict:
+        """On delivery failure retain only independently sourced anonymous evidence."""
+        if not PERSONAL.intersection(self._query.scopes):
+            return dict(self)
+        if self._flow and (flow := self._flow()):
+            flow.discard(self["next_cursor"])
+        public = {k: v for k, v in self["coverage"].items() if k in ("site", "popular")}
+        if not public:
+            return {"error": error}
+        items = []
+        for row in self["items"]:
+            safe = self._overlaps.get(row["bvid"], row)
+            if _anonymous(safe):
+                items.append(safe)
+        coverage = {
+            name: public[name] if name in public else _Coverage(error=error).snapshot(self._query)
+            for name in self._query.scopes
+        }
+        # Updates identify BVs from the previous page; the cursor belongs to that
+        # old scope too. Neither may survive even if the old grants are restored.
+        result = {"items": items, "coverage": coverage, "match_updates": [], "next_cursor": None}
+        partial = any(lane["scanned"] or lane["complete"] for lane in public.values())
+        limited = any(lane["error"] == "RATE_LIMITED" for lane in public.values())
+        result["partial_error" if partial else "error"] = "RATE_LIMITED" if limited else error
+        return result
+
+
 @dataclass
 class _Lane:
     coverage: _Coverage = field(default_factory=_Coverage)
@@ -197,7 +260,9 @@ class _Search:
         self.active = deque(self.lanes)
         self.sent: set[str] = set()
 
-    def _collect(self, lane: _Lane, batch: Batch, items: dict, updates: dict) -> None:
+    def _collect(
+        self, lane: _Lane, batch: Batch, items: dict, updates: dict, page: SearchPage
+    ) -> None:
         lane.advance(batch)
         for row in batch.items:
             if not (card := _card(row, self.query, lane.coverage)):
@@ -210,7 +275,7 @@ class _Search:
             elif not lane.first_hit(bvid, row["match"]):
                 continue
             elif bvid in items:
-                _merge(items[bvid], card)
+                page.merge(items[bvid], card)
             elif bvid in self.sent:
                 updates.setdefault(bvid, []).extend(card["matches"])
             elif bvid in lane.pending:
@@ -237,7 +302,7 @@ class _Search:
             lane.position = None
             self._retire_if_drained(name, lane)
 
-    def _emit(self, lane: _Lane, items: dict) -> None:
+    def _emit(self, lane: _Lane, items: dict, page: SearchPage) -> None:
         key, card = lane.pending.popitem(last=False)
         items[key] = card
         if card["bvid"]:
@@ -245,12 +310,13 @@ class _Search:
         # Other scopes might already have the same BV waiting in a page tail.
         for name, other in self.lanes.items():
             if key in other.pending:
-                _merge(card, other.pending.pop(key))
+                page.merge(card, other.pending.pop(key))
                 self._retire_if_drained(name, other)
 
-    async def page(self, fetch: Fetch, limit: int) -> dict:
+    async def page(self, fetch: Fetch, limit: int) -> SearchPage:
         items = {}
         updates = {}
+        result = SearchPage(self.query)
         while self.active and len(items) < limit:
             scope = self.active[0]
             lane = self.lanes[scope]
@@ -266,17 +332,17 @@ class _Search:
                         break
                     self._fail(scope, exc.code)
                     continue
-                self._collect(lane, batch, items, updates)
+                self._collect(lane, batch, items, updates, result)
             if lane.pending:
-                self._emit(lane, items)
+                self._emit(lane, items, result)
             self.active.rotate(-1)
             self._retire_if_drained(scope, lane)
         coverage = {name: lane.coverage.snapshot(self.query) for name, lane in self.lanes.items()}
-        result = {
-            "items": list(items.values()),
-            "coverage": coverage,
-            "match_updates": [{"bvid": key, "matches": hits} for key, hits in updates.items()],
-        }
+        result.update(
+            items=list(items.values()),
+            coverage=coverage,
+            match_updates=[{"bvid": key, "matches": hits} for key, hits in updates.items()],
+        )
         failures = [entry["error"] for entry in coverage.values() if entry["error"]]
         if failures:
             partial = any(entry["scanned"] or entry["complete"] for entry in coverage.values())
@@ -297,6 +363,9 @@ class SearchFlow:
             if scope in search.query.scopes:
                 del self._cursors[token]
 
+    def discard(self, token: str) -> None:
+        self._cursors.pop(token, None)
+
     async def run(
         self, q: Query, fetch: Fetch, *, limit: int = 10, cursor: str | None = None
     ) -> dict:
@@ -316,6 +385,8 @@ class SearchFlow:
         if search.active:
             token = token_urlsafe(18)
             self._cursors[token] = search
+            result._flow = ref(self)
             if len(self._cursors) > _MAX_SEARCHES:
                 self._cursors.popitem(last=False)
-        return {**result, "next_cursor": token}
+        result["next_cursor"] = token
+        return result

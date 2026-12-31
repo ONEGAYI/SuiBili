@@ -107,7 +107,10 @@ def test_smoke_rejects_source_only_or_stale_install(checker, monkeypatch, tmp_pa
         checker.check_archive(wheel(), installed=True)
 
 
-def test_real_offline_launchers_ignore_parent_configuration(checker, monkeypatch, tmp_path):
+@pytest.mark.parametrize("after_error", [False, True])
+def test_real_offline_launchers_ignore_parent_configuration(
+    checker, monkeypatch, tmp_path, after_error
+):
     # Exercise the command probe with the dev venv, not the release install check.
     (tmp_path / "config.toml").write_text("invalid config", "utf-8")
     (tmp_path / "suibili.py").write_text("raise RuntimeError('wrong import')", "utf-8")
@@ -116,5 +119,28 @@ def test_real_offline_launchers_ignore_parent_configuration(checker, monkeypatch
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     cwd = tmp_path / "isolated"
     cwd.mkdir()
-    checker.run_commands(cwd, VERSION, (SRC / "suibili/tutorial.md").read_text("utf-8"))
+    from suibili.web import host
+
+    profile = cwd / "home"
+    guide = (SRC / "suibili/tutorial.md").read_text("utf-8")
+    original = checker.check_stdio
+
+    async def fail_after_start(*args):
+        await original(*args)
+        assert host.running_url(profile)
+        raise ValueError("probe interrupted")
+
+    try:
+        if after_error:
+            monkeypatch.setattr(checker, "check_stdio", fail_after_start)
+            with pytest.raises(ValueError, match="probe interrupted"):
+                checker.run_commands(cwd, VERSION, guide)
+        else:
+            checker.run_commands(cwd, VERSION, guide)
+        assert not (profile / "web" / "instance.json").exists()
+        assert not host.running_url(profile)
+    finally:
+        if host.running_url(profile):
+            monkeypatch.setenv("SUIBILI_HOME", str(profile))
+            host.ensure_running(stop=True)
     assert not (tmp_path / "logs").exists()

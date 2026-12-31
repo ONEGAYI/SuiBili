@@ -5,7 +5,16 @@ from dataclasses import dataclass, field
 
 from . import diagnostics
 from .contracts import SuiError
-from .favorite_folders import CheckedFolder, folder_records, parallel, require
+from .favorite_folders import (
+    CheckedFolder,
+    Folder,
+    FolderChange,
+    folder_records,
+    parallel,
+    read_deletions,
+    read_rename,
+    require,
+)
 
 
 @dataclass
@@ -330,3 +339,58 @@ class VideoReads:
             flag = row.get("fav_state")
             require(type(flag) is int and flag in (0, 1))
         return {fid: (r["title"], r["attr"], bool(r["fav_state"])) for fid, r in records.items()}
+
+
+def video_outcome(change, folders, observed):
+    """A successful move needs both changed memberships; retaining both is a copy."""
+    expected = {
+        fid: (title, attr, fid == change.target or change.action == "copy")
+        for fid, (title, attr, _) in folders.items()
+    }
+    if observed == expected:
+        return "applied"
+    if change.action == "move" and observed == {**expected, change.source: folders[change.source]}:
+        return "copied"
+    return "uncertain"
+
+
+async def recover_readback(api, plan, changes, results, checkpoint):
+    """Read only unresolved routes against the durable confirmation, never a new proposal."""
+    mid = plan["mid"]
+    reads = VideoReads(api, mid, {}, single=True)
+    deletes = {}
+    videos = []
+    for i, result in enumerate(results):
+        if result != "uncertain":
+            continue
+        change = changes[i]
+        if not isinstance(change, FolderChange):
+            videos.append(i)
+            continue
+        key = str(i)
+        identity = plan.get("rename_form", {}).get(key, plan["selection"][key])
+        item = CheckedFolder(change, Folder(*identity[:6]))
+        if change.action == "delete_folder":
+            deletes[i] = item
+        else:
+            checkpoint()
+            if await read_rename(api, mid, item) == "applied":
+                results[i] = "applied"
+                checkpoint()
+    if deletes:
+        checkpoint()
+        verified = await read_deletions(api, mid, list(deletes.values()))
+        for i, ok in zip(deletes, verified, strict=True):
+            if ok:
+                results[i] = "applied"
+        checkpoint()
+
+    async def verify(i):
+        identity = plan["selection"][str(i)]
+        folders = {fid: (title, attr, flag) for fid, title, attr, flag in identity[4]}
+        actual = await reads.membership(identity[0], changes[i])
+        results[i] = video_outcome(changes[i], folders, actual)
+
+    # parallel calls this before each wave and after gathering it, including
+    # successful siblings of an error, before propagating the first rejection.
+    await parallel(videos, verify, checkpoint)

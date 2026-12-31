@@ -136,6 +136,17 @@ def mcp_launcher():
     return str(Path(sysconfig.get_path("scripts")) / name)
 
 
+@pytest.fixture
+def stdio_home(home, unused_tcp_port):
+    from suibili.web import host
+
+    (home / "config.toml").write_text(f"[review]\nport={unused_tcp_port}\n", "utf-8")
+    try:
+        yield home
+    finally:
+        host.ensure_running(stop=True)
+
+
 @pytest.mark.parametrize(
     "direct,arguments,environment,expected",
     [
@@ -145,18 +156,20 @@ def mcp_launcher():
         (False, [], "asr, PRIVATE_MARKER, asr", ["asr"]),
     ],
 )
-async def test_mcp_access_is_effective_not_additive(home, direct, arguments, environment, expected):
+async def test_mcp_access_is_effective_not_additive(
+    stdio_home, direct, arguments, environment, expected
+):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    env = {"SUIBILI_HOME": str(home), "PYTHONUTF8": "1"}
+    env = {"SUIBILI_HOME": str(stdio_home), "PYTHONUTF8": "1"}
     if environment is not None:
         env["SUIBILI_MCP_ACCESS"] = environment
     server = StdioServerParameters(
         command=mcp_launcher() if direct else sys.executable,
         args=arguments if direct else ["-m", "suibili", "mcp", *arguments],
         env=env,
-        cwd=home,
+        cwd=stdio_home,
     )
     async with stdio_client(server) as (reader, writer), ClientSession(reader, writer) as client:
         await client.initialize()
@@ -193,7 +206,7 @@ def test_bad_mcp_access_never_starts_or_falls_back(home, args):
     assert b"PRIVATE_MARKER" not in result.stderr
 
 
-async def test_stdio_contract(home):
+async def test_stdio_contract(stdio_home):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -202,7 +215,7 @@ async def test_stdio_contract(home):
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "suibili", "mcp"],
-        env={"SUIBILI_HOME": str(home), "PYTHONUTF8": "1"},
+        env={"SUIBILI_HOME": str(stdio_home), "PYTHONUTF8": "1"},
     )
     async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
         hello = await client.initialize()
@@ -297,12 +310,12 @@ async def test_stdio_contract(home):
         assert info.structuredContent["mcp_access"] == []
         assert not info.structuredContent["asr"]["enabled"]
         assert "providers" not in info.structuredContent["asr"]
-        assert str(home) not in str(info)
+        assert str(stdio_home) not in str(info)
         status = await client.call_tool("bili_status", {})
         assert status.structuredContent == {"logged_in": False, "remote_valid": None}
         bad = await client.call_tool("bili_video", {"url": "not_a_video"})
         assert "error" in bad.structuredContent and "not_a_video" not in str(bad)
-    text = "".join(f.read_text(encoding="utf-8") for f in (home / "logs").glob("*.jsonl"))
+    text = "".join(f.read_text(encoding="utf-8") for f in (stdio_home / "logs").glob("*.jsonl"))
     assert "not_a_video" not in text
     assert {json.loads(line)["source"] for line in text.splitlines()} == {"mcp"}
 

@@ -4,6 +4,7 @@ import asyncio
 import sys
 from contextlib import contextmanager
 from time import perf_counter
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import httpx
@@ -145,8 +146,9 @@ class Library:
         return SPACE
 
     @contextmanager
-    def favorite_lease(self, space):
+    def favorite_lease(self, space, *, session_id=None):
         assert space == SPACE
+        assert session_id == "original-session"
         yield {"SESSDATA": "fake", "bili_jct": "mock"}
 
     async def reviewer(self, count=20, action="move"):
@@ -170,6 +172,13 @@ def library(tmp_path, monkeypatch):
         monkeypatch.setattr(Store, "_seal", staticmethod(lambda path, raw: path.write_bytes(raw)))
         monkeypatch.setattr(Store, "_unseal", staticmethod(lambda path: path.read_bytes()))
     lib = Library()
+    monkeypatch.setattr(
+        Store,
+        "load",
+        lambda _: SimpleNamespace(
+            ticket="fake", note_space=SPACE, expired=False, session_id="original-session"
+        ),
+    )
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
     monkeypatch.setattr(app, "session", lambda: lib)
     monkeypatch.setattr(
@@ -291,7 +300,7 @@ def service(library, monkeypatch):
     monkeypatch.setattr(
         desktop, "request_review", lambda key, home: opened.append(key) or "requested"
     )
-    with mcp_access.override(frozenset({"favorites", "favorite_proposals"})):
+    with mcp_access.override(frozenset({"favorites", "favorites_private", "favorite_proposals"})):
         mcp = server.make_server()
 
         async def call(tool, **args):
@@ -308,7 +317,8 @@ async def test_one_large_approval_reuses_list_and_sends_one_native_move(service,
     for _ in range(3):
         page = await call("bili_list", source="favorites", target=11, limit=20, cursor=cursor)
         cursor = page["next_cursor"]
-    assert library.calls == ["list"] * 3
+    # The first read also verifies ownership and visibility of the requested folder.
+    assert library.calls.count("list") == 3 and set(library.calls) <= {"nav", "list-all", "list"}
     plan = await call("bili_fav_propose", changes=moves(range(200, 260)))
     assert "error" not in plan and opened == [plan["id"]]
     assert "Video 200" not in str(plan)
@@ -319,9 +329,10 @@ async def test_one_large_approval_reuses_list_and_sends_one_native_move(service,
     display = await view.open()
     assert len(display["rows"]) == 60 and display["rows"][-1]["title"] == "Video 259"
     assert view.checked[0].cover_key and view.checked[-1].duration == 125
+    assert library.calls.count("list") == 3  # Preview reuses the MCP pages.
     receipt = await view.execute(list(range(60)))
     assert confirmations == [60] and receipt["results"] == ["applied"] * 60
-    assert library.calls.count("list") == 3 and "view" not in library.calls
+    assert library.calls.count("list") == 6 and "view" not in library.calls
     assert not library.folders[11] and library.folders[22] == [130, *range(200, 260)]
     assert [op for op, _ in library.posts] == ["move"]
     assert b"Video 200" not in Store._unseal(view.inbox.path)
@@ -345,6 +356,7 @@ async def test_warm_14_in_four_folders_no_repeat_page_and_fresh_preflight(servic
         "bili_fav_propose",
         changes=moves(range(100, 106)) + moves([130], 22, 23) + moves(range(115, 122), 12, 23),
     )
+    library.calls.clear()  # Measure only the subsequent review.
     view = await favorites.local_reviewer(True, lambda _: True)
     state = await view.open()
     assert state["id"] == submitted["id"]
@@ -353,7 +365,8 @@ async def test_warm_14_in_four_folders_no_repeat_page_and_fresh_preflight(servic
     result = await view.execute(list(range(14)))
     assert result["status"] == "partial" and result["results"] == ["stale"] + ["applied"] * 13
     assert 100 not in library.folders[22] and len(library.posts) == 3
-    assert "list" not in library.calls and "view" not in library.calls
+    # The three source folders occupy four pages. Refresh those once at confirmation.
+    assert library.calls.count("list") == 4 and "view" not in library.calls
 
 
 async def test_warm_metadata_is_not_authority_for_cleanup_or_membership(service, library):
@@ -373,6 +386,17 @@ async def test_warm_metadata_is_not_authority_for_cleanup_or_membership(service,
     assert result["results"] == ["applied", "stale"] + ["applied"] * 4
     assert library.calls.count("list") == 2 and len(library.posts) == 1
     assert 101 in library.folders[11]
+
+
+async def test_same_membership_but_new_invalid_flag_excludes_only_that_move(library):
+    view = await library.reviewer(3)
+    await view.open()
+    assert library.calls.count("list") == 1
+    library.invalid.add(101)
+    result = await view.execute([0, 1, 2])
+    assert result["results"] == ["applied", "stale", "applied"]
+    assert library.calls.count("list") == 2  # One shared page per phase.
+    assert 101 in library.folders[11] and 101 not in library.folders[22]
 
 
 @pytest.mark.parametrize("warm", [True, False])
@@ -421,6 +445,8 @@ async def test_already_done_missing_source_and_recovered_rows_are_disabled(servi
 )
 async def test_per_video_unavailability_never_masks_sibling_global_failure(library, code, expected):
     respond = library.respond
+    expired = []
+    library.expire_if_current = expired.append
 
     async def fail(req):
         if req.url.path.endswith("/view"):
@@ -439,6 +465,7 @@ async def test_per_video_unavailability_never_masks_sibling_global_failure(libra
     else:
         state = await view.open()
         assert state["rows"][0]["stale"] and not state["rows"][1].get("stale")
+    assert expired == (["fake"] if code == -101 else [])
     assert not library.posts
 
 
@@ -461,7 +488,8 @@ async def test_one_plan_combines_operations_and_reports_in_input_order(service, 
         {"action": "remove", "source": 12, "bvid": library.video(115)["bvid"], "reason": "重复"},
     ]
     plan = await call("bili_fav_propose", changes=changes)
-    assert opened == [plan["id"]] and not library.posts and not library.calls
+    assert opened == [plan["id"]] and not library.posts
+    assert set(library.calls) <= {"nav", "list-all"}
     confirmations = []
     view = await favorites.local_reviewer(
         False, lambda items: confirmations.append(len(items)) or True, request_id=plan["id"]
@@ -620,7 +648,7 @@ async def test_short_routes_only_query_directly_for_an_isolated_single_write(lib
     assert [r.get("favorite_membership", 0) for r in reads] == [0, 1]
     assert [r["favorite_ids"] for r in reads] == [3, 5]  # preview, then preflight + 2 fresh
     assert [r["folders"] for r in reads] == [1, 2]
-    assert library.calls.count("list") == 2 and "view" not in library.calls
+    assert library.calls.count("list") == 4 and "view" not in library.calls
 
 
 async def test_same_video_multiple_targets_shares_detail_and_fallback_within_phase(library):
@@ -663,7 +691,7 @@ async def test_ids_without_bvid_use_one_folder_page_instead_of_many_detail_queri
     receipt = await view.execute(list(range(14)))
     assert receipt["results"] == ["applied"] * 3 + ["stale"] + ["applied"] * 10
     assert library.calls.count("view") == 0
-    assert library.calls.count("list") == 1
+    assert library.calls.count("list") == 2  # A single page per phase.
 
 
 async def test_directory_lags_multiple_moves_but_live_ids_match_all_members(library):
@@ -743,7 +771,7 @@ async def test_late_empty_count_confirms_explicit_null_with_one_directory_refres
     assert receipt["results"] == ["applied"] * 15 and len(library.posts) == 1
     assert reads == ["folders", "ids", "folders"]
     requests = diagnostics.recent(app.home())[-1]["requests"]
-    assert not requests.get("favorite_membership") and not requests.get("favorites")
+    assert not requests.get("favorite_membership") and requests["favorites"] == 1  # preflight
 
 
 async def test_unexpected_empty_index_of_large_destination_refreshes_in_bulk(library):
@@ -852,7 +880,7 @@ async def test_many_persistent_copy_conflicts_need_one_page_not_individual_queri
     assert receipt["status"] == "partial" and len(library.posts) == 1
     trace = diagnostics.recent(app.home())[-1]
     assert trace["requests"].get("favorite_membership", 0) == 0
-    assert trace["requests"]["favorites"] == 1
+    assert trace["requests"]["favorites"] == 3  # Two preflight pages, one conflict page.
 
 
 async def test_post_group_metadata_change_stops_without_individual_lookups(library):
@@ -1140,8 +1168,8 @@ async def test_deep_folder_uses_only_matching_pages_even_after_insert(library):
         "skipped",
         "applied",
     ]
-    # The selected videos still map to the same AIDs in the freshly read index.
-    assert library.calls.count("list") == 2 and "view" not in library.calls
+    # After the insert the freshly read index puts all selected videos on one page.
+    assert library.calls.count("list") == 3 and "view" not in library.calls
     assert library.folders[22] == [130, 100, 102, 105, 107]
     assert library.folders[11][-8:] == list(range(107, 115))
 

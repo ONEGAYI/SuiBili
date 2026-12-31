@@ -91,7 +91,7 @@ def _media_commands(actions) -> None:
     media.add_argument(
         "--at-ms", type=int, dest="timestamps_ms", action="append", help="指定绝对毫秒，可重复"
     )
-    media.add_argument("--count", type=int, default=6, help="采样数（smart 为上限），1–12")
+    media.add_argument("--count", type=int, help="采样数（smart 为上限），1–12，默认 6 或智能选帧设置")
     media.add_argument("--query", help="smart：优先选择字幕含此关键词的场景")
     media.add_argument(
         "--term",
@@ -227,7 +227,7 @@ def main() -> int:
         "mode",
         nargs="?",
         default="review",
-        choices=["review", "preview", "sample", "inbox", "demo-mcp", "check", "shortcuts"],
+        choices=["review", "preview", "sample", "inbox", "demo-mcp", "check", "shortcuts", "web", "web-stop"],
     )
     desk.add_argument(
         "--enable-writes", action="store_true", help="仅 review：允许本次窗口在用户系统确认后写入"
@@ -251,6 +251,10 @@ def main() -> int:
     if args.action == "desk":
         if args.enable_writes and args.mode != "review":
             desk.error("只有 review 可手动开启写入")
+        if args.mode in ("web", "web-stop"):
+            from .web.host import command
+
+            return command(args.mode)
         from .desktop import launch
 
         return launch(args.mode, enable_writes=args.enable_writes)

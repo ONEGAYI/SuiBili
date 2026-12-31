@@ -2,6 +2,7 @@
 
 import sys
 from contextlib import contextmanager
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import httpx
@@ -26,6 +27,7 @@ def delete(fid=22):
 
 class Catalog:
     def __init__(self):
+        self.session_id = "original-session"
         self.rows = {
             11: self.folder(11, 0, "默认收藏夹", 1),
             22: self.folder(22, 23, "个人剪辑", 42),
@@ -70,12 +72,16 @@ class Catalog:
     async def cookies(self, refresh=False):
         return {"SESSDATA": "test"}
 
+    def expire_if_current(self, ticket):
+        pytest.fail("unexpected expiry")
+
     async def note_space(self, **kwargs):
         return SPACE
 
     @contextmanager
-    def favorite_lease(self, space):
+    def favorite_lease(self, space, *, session_id=None):
         assert space == SPACE
+        assert self.session_id == session_id
         yield {"SESSDATA": "test", "bili_jct": "mock"}
 
     def respond(self, req):
@@ -185,11 +191,19 @@ def catalog(tmp_path, monkeypatch):
         monkeypatch.setattr(Store, "_seal", staticmethod(lambda path, raw: path.write_bytes(raw)))
         monkeypatch.setattr(Store, "_unseal", staticmethod(lambda path: path.read_bytes()))
     store = Catalog()
+    monkeypatch.setattr(
+        Store,
+        "load",
+        lambda _: SimpleNamespace(
+            ticket="test", note_space=SPACE, expired=False, session_id=store.session_id
+        ),
+    )
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
     monkeypatch.setattr(app, "session", lambda: store)
     monkeypatch.setattr(
         favorites, "Network", lambda: Network(transport=httpx.MockTransport(store.respond))
     )
+    monkeypatch.setattr(app, "Network", favorites.Network)
     return store
 
 
@@ -200,13 +214,14 @@ async def test_mcp_schema_and_queue_do_not_execute_or_disclose_folder_contents(
     monkeypatch.setattr(
         desktop, "request_review", lambda key, home: opened.append(key) or "requested"
     )
-    with mcp_access.override(frozenset({"favorites", "favorite_proposals"})):
+    with mcp_access.override(frozenset({"favorites", "favorites_private", "favorite_proposals"})):
         srv = server.make_server()
         tool = next(t for t in await srv.list_tools() if t.name == "bili_fav_propose")
         assert "delete_folder" in str(tool.inputSchema) and "rename_folder" in str(tool.inputSchema)
         _, plan = await srv.call_tool(tool.name, {"changes": [delete(), delete(33)]})
         assert plan["window"] == "requested" and opened == [plan["id"]]
-        assert not catalog.posts and not catalog.reads and "changes" not in plan
+        assert not catalog.posts and "changes" not in plan
+        assert {endpoint for endpoint, _ in catalog.reads} <= {"nav", "list-all"}
         _, state = await srv.call_tool("bili_fav_status", {"plan_id": plan["id"]})
         assert state["status"] == "pending" and "rows" not in state
         reviewer = await favorites.local_reviewer(False, None)
@@ -307,7 +322,7 @@ async def test_one_mcp_call_rename_delete_and_video_in_any_order(catalog, monkey
     monkeypatch.setattr(
         desktop, "request_review", lambda key, home: opened.append(key) or "requested"
     )
-    with mcp_access.override(frozenset({"favorites", "favorite_proposals"})):
+    with mcp_access.override(frozenset({"favorites", "favorites_private", "favorite_proposals"})):
         srv = server.make_server()
         schema = next(t.inputSchema for t in await srv.list_tools() if t.name == "bili_fav_propose")
         assert set(schema["properties"]) == {"changes", "open_review"}
@@ -316,6 +331,7 @@ async def test_one_mcp_call_rename_delete_and_video_in_any_order(catalog, monkey
             "bili_fav_propose", {"changes": [delete(44), video, rename(33)]}
         )
         assert opened == [plan["id"]]
+        catalog.reads.clear()  # Measure the review, independently of the MCP access check.
         confirms = []
         view = await favorites.local_reviewer(
             False, lambda items: confirms.append(items) or True, request_id=plan["id"]
@@ -347,7 +363,7 @@ async def test_move_and_handle_same_source_once_with_one_consent(catalog, case):
     result = await view.execute([0, 1])
     assert len(prompts) == 1
     assert [m["id"] for m in catalog.contents[33]] == [1]
-    assert catalog.reads.count(("list", 44)) == 1
+    assert catalog.reads.count(("list", 44)) == 2  # Preview and fresh preflight.
     if case == "rename":
         assert catalog.rows[44]["title"] == "新名称"
         assert result["results"] == ["applied", "applied"]
