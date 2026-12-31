@@ -128,6 +128,9 @@ def _denial(view: mcp_access.View, scope: str) -> dict:
 
 
 def _private_miss(result: dict, args: dict) -> bool:
+    # More permissions cannot add hits to a caller-selected set of public folders.
+    if args.get("target") is not None or args.get("folder_ids") is not None:
+        return False
     if args.get("public_only") or result.get("favorites_scope") != "public_only":
         return False
     lane = result.get("coverage", {}).get("favorites")
@@ -136,6 +139,34 @@ def _private_miss(result: dict, args: dict) -> bool:
     return result.get("items") == [] and not any(
         result.get(k) for k in ("has_more", "next_cursor", "error", "partial_error")
     )
+
+
+def _receipt_action(name: str, result: dict) -> str | None:
+    """Acceptance and per-row evidence take precedence over a transport error."""
+    unknown = result.get("acceptance") == "unknown"
+    if not unknown and name not in ("bili_fav_status", "bili_fav_open"):
+        return None
+    errors = {result.get("error"), result.get("partial_error")}
+    limited = "RATE_LIMITED" in errors
+    wait = "暂停请求，待限流解除后" if limited else ""
+    login = "确认登录后，" if errors.intersection({"LOGIN_REQUIRED", "SESSION_EXPIRED"}) else ""
+    if unknown:
+        return (
+            "权限或账号已变化，受理情况未知，不得自动重投。"
+            f"{wait}请本人{login}按来源、时间和内容核对原单，找回完整编号。"
+        )
+    rows = result.get("results", ())
+    unresolved = result.get("status") == "uncertain" or "uncertain" in rows
+    if not unresolved and not limited:
+        return None
+    if result.get("status") == "pending" and rows and all(row == "not_sent" for row in rows):
+        return f"预检受限，未发送写入。{wait}请本人{login}按原编号重新核对并确认，不要重投。"
+    detail = "有写入结果尚未核实。" if unresolved else ""
+    if result.get("partial_error") == "RATE_LIMITED":
+        detail += "去向核对受限，已核实的逐项结果不变。"
+    if login:
+        wait += "请本人" + login
+    return f"{detail}{wait}只按原编号查状态，不得重发或重投。"
 
 
 def _search_errors(view, result):
@@ -196,8 +227,6 @@ class PolicyServer(FastMCP):
                 break
         if name == "bili_fav_propose" and result.get("id") and view.source == "legacy":
             result["message"] = "未登记客户端仅可在本连接按原编号回查，断线后请本人到审批中心续办。"
-        if name in ("bili_fav_status", "bili_fav_open") and result.get("status") == "uncertain":
-            result["next_action"] = "写入结果尚未核实。只按原编号查状态，不补发或重投。"
         if name.startswith("bili_access_"):
             if result.get("status") == "pending":
                 result["next_action"] = (
@@ -212,10 +241,16 @@ class PolicyServer(FastMCP):
             or (view.source == "management" and failure in ("LOGIN_REQUIRED", "SESSION_EXPIRED"))
         ):
             result["web"] = self._web
-        if failure == "INVALID_CURSOR":
+        if action := _receipt_action(name, result):
+            result["next_action"] = action
+        elif failure == "INVALID_CURSOR":
             result["next_action"] = "续点失效，请按当前范围从首页重新查询。"
         elif failure == "RATE_LIMITED":
-            result["next_action"] = "停止请求；限制解除后，有 next_cursor 时从该处续查。"
+            result["next_action"] = (
+                "停止请求，限流解除后用 next_cursor 续查。"
+                if result.get("next_cursor")
+                else "停止请求，限流解除后再查。"
+            )
         elif failure in ("LOGIN_REQUIRED", "SESSION_EXPIRED") and name == "bili_search":
             result["next_action"] = "请本人确认登录后，按当前范围从首页重新查询。"
         elif failure in ("LOGIN_REQUIRED", "SESSION_EXPIRED") and view.source == "management":
@@ -274,11 +309,7 @@ class PolicyServer(FastMCP):
             else:
                 result = {"error": exc.code}
             if name in ("bili_fav_propose", "bili_access_request") and accepted:
-                result.update(
-                    acceptance="unknown",
-                    retry_allowed=False,
-                    next_action="权限或账号已变化。请本人按来源、时间和内容核对原单，不得自动重投。",
-                )
+                result.update(acceptance="unknown", retry_allowed=False)
         self._advise(view, name, args, result)
         return _covers(result) if name == "bili_covers" else result
 
