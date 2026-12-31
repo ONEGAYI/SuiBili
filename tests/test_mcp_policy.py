@@ -553,8 +553,9 @@ async def test_wait_cannot_be_extended_by_a_stalled_second_poll(home, monkeypatc
     assert calls == [key, key]
 
 
+@pytest.mark.parametrize("event", ["revoke", "logout", "expire"])
 async def test_revoked_first_delivery_remains_a_single_queue_entry_and_never_retries(
-    home, monkeypatch
+    home, monkeypatch, event
 ):
     guard = ModuleType("suibili.favorite_access")
     guard.check_changes = AsyncMock()
@@ -576,11 +577,59 @@ async def test_revoked_first_delivery_remains_a_single_queue_entry_and_never_ret
         call(client, "fav_propose", changes=[change], open_review=False)
     )
     await asyncio.wait_for(submitted.wait(), 1)
-    await web("update", id=cid, grants=[])
+    if event == "revoke":
+        await web("update", id=cid, grants=[])
+    elif event == "logout":
+        Store(home).clear()
+    else:
+        login(home, expired=True)
     release.set()
     result = await submitting
     assert len(queued) == 1 and queued[0] not in str(result)
     assert result["acceptance"] == "unknown" and not result["retry_allowed"]
+    advice = result["next_action"]
+    assert "账号" in advice and "受理情况未知" in advice
+    assert "本人" in advice and "核对原单" in advice and "不得自动重投" in advice
+    if event != "revoke":
+        assert "登录" in advice
+
+
+@pytest.mark.parametrize("tool", ["fav_open", "fav_status"])
+@pytest.mark.parametrize("failure", [None, "SESSION_EXPIRED", "RATE_LIMITED"])
+async def test_partial_receipts_do_not_lose_unresolved_row_in_next_action(
+    home, monkeypatch, tool, failure
+):
+    pid = uuid4().hex
+    receipt = {"id": pid, "status": "partial", "results": ["uncertain", "applied", "not_sent"]}
+    if failure:
+        receipt["partial_error"] = failure
+    target = "open_proposal" if tool == "fav_open" else "proposal_status"
+    monkeypatch.setattr(favorites, target, AsyncMock(return_value=receipt))
+    service, _ = await enroll(FAV, PROPOSE)
+    for _ in range(2):
+        reply = await call(service, tool, plan_id=pid)
+        assert receipt.items() <= reply.items()
+        advice = reply["next_action"]
+        assert (
+            "未核实" in advice and "原编号" in advice and "不得重发" in advice and "重投" in advice
+        )
+        assert "next_cursor" not in advice
+        if failure == "SESSION_EXPIRED":
+            assert "登录" in advice
+        if failure == "RATE_LIMITED":
+            assert "限流解除后" in advice and "去向" in advice
+
+
+@pytest.mark.parametrize("cursor", [None, "more"])
+async def test_throttled_read_only_suggests_continuation_when_it_exists(home, monkeypatch, cursor):
+    client, _ = await enroll(FAV)
+    read = AsyncMock(
+        return_value={"items": [], "partial_error": "RATE_LIMITED", "next_cursor": cursor}
+    )
+    monkeypatch.setattr(app, "list_videos", read)
+    result = await call(client, "list", source=FAV)
+    assert "限流解除后" in result["next_action"]
+    assert ("next_cursor" in result["next_action"]) is bool(cursor)
 
 
 async def test_invalid_cursor_correction_remains_visible_on_repeat(home, monkeypatch):

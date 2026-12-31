@@ -133,6 +133,9 @@ async def test_receipt_verification_limited_or_stalled_keeps_actual_result(platf
     result = await call(service, "fav_status", plan_id=key)
     assert result["results"] == ["applied"] and result["items"] == [ACTUAL]
     assert platform.reads == ["nav"] and result["partial_error"] == "RATE_LIMITED"
+    advice = result["next_action"]
+    assert "去向" in advice and "原编号" in advice and "限流解除后" in advice
+    assert "写入结果尚未核实" not in advice and "next_cursor" not in advice
     platform.problem = "stalled"
     result = await asyncio.wait_for(call(service, "fav_status", plan_id=key, wait_ms=140), 1.5)
     assert result["status"] == "applied" and result["items"] == [ACTUAL]
@@ -216,7 +219,50 @@ async def test_partial_write_throttle_stops_before_any_directory_lookup(platform
     platform.reads.clear()
     reply = await call(service, "fav_status", plan_id=plan["id"])
     assert reply["items"][0] == ACTUAL and reply["error"] == "RATE_LIMITED"
+    assert reply["results"] == ["applied", "uncertain"]
+    advice = reply["next_action"]
+    assert "未核实" in advice and "限流解除后" in advice and "原编号" in advice
+    assert "不得重发" in advice and "重投" in advice and "next_cursor" not in advice
     assert not platform.reads and platform.writes == [22]
+
+
+async def test_preflight_throttle_needs_fresh_review_not_unknown_write_recovery(platform):
+    service, _ = await enroll(FAV, PROPOSE)
+    plan = await call(service, "fav_propose", changes=[SUGGESTION], open_review=False)
+    view = await favorites.local_reviewer(False, lambda items: True, request_id=plan["id"])
+    await view.open()
+    platform.problem = "rate"
+    await view.execute([0])
+    reply = await call(service, "fav_status", plan_id=plan["id"])
+    assert reply["status"] == "pending" and reply["results"] == ["not_sent"]
+    assert reply["error"] == "RATE_LIMITED" and not platform.writes
+    advice = reply["next_action"]
+    assert "未发送" in advice and "本人" in advice and "重新核对" in advice
+    assert "限流解除后" in advice and "原编号" in advice
+    assert "未核实" not in advice and "next_cursor" not in advice
+
+
+@pytest.mark.parametrize(
+    "tool,params",
+    [
+        ("list", {"source": FAV, "target": 22}),
+        ("search", {"scopes": [FAV], "folder_ids": [22]}),
+        ("search", {"scopes": [FAV], "folder_ids": [11, 22], "query": "没有这门课"}),
+    ],
+)
+async def test_empty_explicit_folders_do_not_consume_cross_folder_permission_hint(
+    platform, tool, params
+):
+    platform.attr = 9
+    service, _ = await enroll(FAV)
+    fixed = await call(service, tool, **params)
+    assert fixed["items"] == [] and fixed["favorites_scope"] == "public_only"
+    assert "hint" not in fixed
+    broad = await call(service, "search", scopes=[FAV], query="没有这门课")
+    assert broad["coverage"][FAV]["complete"] and not broad["items"]
+    assert PRIVATE in broad["hint"]
+    again = await call(service, "search", scopes=[FAV], query="没有这门课")
+    assert "hint" not in again and again["favorites_scope"] == "public_only"
 
 
 async def test_visibility_deadline_includes_a_concurrent_directory_refresh(platform):
