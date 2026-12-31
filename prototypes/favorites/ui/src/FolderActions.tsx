@@ -34,7 +34,9 @@ export function FolderSummary({rows,scope}: {rows:FolderAction[];scope:string}) 
   </section>
 }
 
-export function FolderIntent({row,index,stale,show}: {row:FolderAction;index:number;stale:string;show:()=>void}) {
+export function FolderIntent({row,index,stale,show,disabled,receipt}: {
+  row:FolderAction;index:number;stale:string;show:()=>void;disabled:boolean;receipt:boolean
+}) {
   const deleting=row.action==='delete_folder'
   const Icon=deleting?FolderX:FolderPen
   return <>
@@ -55,13 +57,14 @@ export function FolderIntent({row,index,stale,show}: {row:FolderAction;index:num
       <div className="why">{stale&&'原理由：'}<bdi>{row.reason}</bdi></div>
     </div>
     {deleting && row.count!==null && (row.count?
-      <button id={'contents-'+index} className="show-members" onClick={show}>查看内容<ChevronRight size={15}/></button>:
+      <button id={'contents-'+index} className="show-members" disabled={disabled} onClick={show}>
+        {receipt?'查看原清单':'查看内容'}<ChevronRight size={15}/></button>:
       <span className="muted empty-folder">空收藏夹</span>)}
   </>
 }
 
-export function FolderContents({api,index,row,close}:{
-  api:FolderReader;index:number;row:FolderAction;close:()=>void
+export function FolderContents({api,index,row,close,receipt}:{
+  api:FolderReader;index:number;row:FolderAction;close:()=>void;receipt:boolean
 }){
   const dialog=useRef<HTMLDialogElement>(null)
   const input=useRef<HTMLInputElement>(null)
@@ -95,7 +98,7 @@ export function FolderContents({api,index,row,close}:{
         <input ref={input} id="member-search" placeholder="搜索标题、UP 主、BV 号" value={query} onChange={e=>filter(e.target.value)}/>
         {query && <button aria-label="显示全部内容" onClick={()=>filter('')}><X size={15}/></button>}
       </div>
-      <span className="muted">{query?'匹配 '+(result?.total??'…')+' 条':'删除范围 · 整个收藏夹'}</span>
+      <span className="muted">{query?'匹配 '+(result?.total??'…')+' 条':receipt?'核对时的整夹快照':'删除范围 · 整个收藏夹'}</span>
     </div>
     <div className="members" key={page+':'+query}>
       {result?.items.map(m=><div className="member" key={m.id}>
@@ -108,7 +111,7 @@ export function FolderContents({api,index,row,close}:{
       {!result?.items.length && <div className="empty">{failed?'无法读取清单，请先返回核对':result?'没有匹配内容':'读取清单…'}</div>}
     </div>
     <div className="member-pages">
-      <span>筛选仅供查看，不会缩小删除范围。</span>
+      <span>{receipt?'这是核对时的清单，不代表当前收藏。':'筛选仅供查看，不会缩小删除范围。'}</span>
       <button className="icon" aria-label="上一页" disabled={page===0} onClick={()=>go(page-1)}><ChevronLeft size={18}/></button>
       <span>{result ? (result.pages ? page+1 : 0)+' / '+result.pages : '…'}</span>
       <button className="icon" id="member-next" aria-label="下一页" disabled={!result||page+1>=result.pages} onClick={()=>go(page+1)}><ChevronRight size={18}/></button>
