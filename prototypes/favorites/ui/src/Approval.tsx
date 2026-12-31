@@ -11,8 +11,8 @@ import { usePicker } from './usePicker'
 import { change } from './selection'
 import { api as post } from './management/api'
 import {
-  byDestination, dangerous, editable, impact, labels, restored, saveInOrder, tabKey, webBridge,
-  type Bridge, type Folder, type Row, type State,
+  byDestination, dangerous, editable, impact, labels, restored, reviewReply, saveInOrder, tabKey, webBridge,
+  type Bridge, type Folder, type ReviewOp, type Row, type State,
 } from './approvalModel'
 import { Confirmation, DeclineDialog, ReviseDialog, suggested } from './ApprovalDialogs'
 import './approval.css'
@@ -22,6 +22,7 @@ const results:Record<string,string>={
   stale:'所选建议已过时，未执行',uncertain:'部分结果不确定，请先核对收藏',partial:'仅部分执行，请先核对收藏',
   expired:'提案已过期',running:'正在执行，离开页面后仍可回查',failed:'执行未完成，请核对逐项结果',
   unknown:'未收到执行结果，请先查询状态，不要重复提交。',
+  awaiting_review:'原提案仍待审。请重新核对后再决定是否执行。',
 }
 const outcomes:Record<string,string>={
   not_sent:'未发送',skipped:'未选',stale:'已过时',applied:'已核实',uncertain:'待核实',copied:'仅完成复制',failed:'失败',
@@ -165,18 +166,19 @@ export function Approval({bridge,onBack}:{bridge?:Bridge;onBack?:()=>void}={}){
     return ()=>window.removeEventListener('keydown',key)
   })
 
-  async function run(op:()=>Promise<State>,kind:'open'|'decision'|'status'|'reconcile'|'revise'='open',revised:number[]=[]){
+  async function run(op:()=>Promise<State>,kind:ReviewOp='open',revised:number[]=[]){
     if(lock.current)return
     lock.current=true
     open(undefined)
     if(kind!=='status')wait(true)
     try{
-      const res=await op()
+      const res=reviewReply(kind,await op())
+      if(!res)return
       if(res.canReload || kind==='revise' || (kind==='decision' && res.status!=='pending')){
         pick(new Set());search('');changeTab('all');setNear([]);positions.current.clear()
         picker.list.current?.scrollTo(0,0)
       }
-      if(res.status==='blocked')remember([])
+      if(res.status==='blocked'||res.status==='awaiting_review')remember([])
       if(res.rows){
         remember(res.rows)
         const fresh=restored(res.rows,res.selected)
@@ -193,12 +195,13 @@ export function Approval({bridge,onBack}:{bridge?:Bridge;onBack?:()=>void}={}){
           requestAnimationFrame(()=>picker.list.current?.querySelector('[data-row="'+index+'"]')?.scrollIntoView({block:'center'}))
         }
       }
-      if(res.status!=='pending' || res.rows)update(prev=>({...res,targets:res.targets??prev?.targets}))
+      update(prev=>({...res,targets:res.targets??prev?.targets}))
     }catch(error){
       remember([])
       const code=error instanceof Error?error.message:''
       const uncertain=kind==='decision'||kind==='status'||kind==='reconcile'
-      update({status:uncertain?'unknown':'blocked',code:Object.hasOwn(problems,code)?code:undefined,canReload:!uncertain})
+      update(prev=>({status:uncertain?'unknown':'blocked',id:prev?.id,
+        code:Object.hasOwn(problems,code)?code:undefined,canReload:!uncertain}))
     }finally{lock.current=false;wait(false)}
   }
   useEffect(()=>{run(api.proposal)},[api])

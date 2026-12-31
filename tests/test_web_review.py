@@ -393,6 +393,24 @@ async def test_confirmation_bound_to_checked_identity(desk):
     assert not desk.queue.posts and desk.queue.state == "pending"
 
 
+async def test_undelivered_confirmation_can_only_be_recovered_by_reviewing_original(desk):
+    call = desk.call
+    rid = (await call("open", id=PLAN))["review_id"]
+    saved = (await call("select", rid, indices=[0], serial=1))["review_id"]
+    # The browser's execute request never arrived. Only look up the durable record.
+    assert await call("status", saved) == {
+        "id": PLAN,
+        "status": "pending",
+        "results": ["not_sent"] * len(desk.queue.rows),
+    }
+    with pytest.raises(SuiError, match="ACCESS_DENIED"):
+        await call("status", rid)
+    reopened = await call("open", id=PLAN)
+    assert reopened["id"] == PLAN and reopened["review_id"] != saved
+    assert reopened["selected"] == [0] and reopened["rows"]
+    assert not desk.queue.entered.is_set() and not desk.queue.posts
+
+
 async def test_disconnect_between_acceptance_and_receipt_cannot_cancel_job(desk):
     call = desk.call
     desk.queue.acknowledge.clear()

@@ -17,6 +17,15 @@ export type State={
   status:string;code?:string;error?:string;canReject?:boolean;id?:string;rows?:Row[];selected?:number[];edit?:number
   enabled?:boolean;interactive?:boolean;results?:string[];canReload?:boolean;targets?:Target[];review_id?:string
 }
+export type ReviewOp='open'|'decision'|'status'|'reconcile'|'revise'
+export function reviewReply(kind:ReviewOp,res:State):State|undefined{
+  if(res.status!=='pending')return res
+  // A status lookup is only a receipt. Reopen the original for a fresh editable snapshot.
+  if(kind==='status')return {status:'awaiting_review',id:res.id,canReload:true}
+  // Dismissing native confirmation without a replacement snapshot keeps the current draft.
+  return res.rows?res:undefined
+}
+
 export interface Bridge extends FolderReader {
   proposal():Promise<State>
   decline():Promise<State>

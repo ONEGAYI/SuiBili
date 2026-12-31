@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  byDestination, editOptions, impact, restored, saveInOrder, webBridge,
+  byDestination, editOptions, impact, restored, reviewReply, saveInOrder, webBridge,
   type Row, type VideoRow, type State,
 } from './src/approvalModel.ts'
 import { change } from './src/selection.ts'
@@ -122,4 +122,45 @@ test('未轮换的快照不得标为已保存；不确定结果只按原单核�
   assert.equal(await bridge.save_selection([1],1),false)
   assert.deepEqual(await bridge.reconcile!(),{status:'partial',results:['copied']})
   assert.deepEqual(calls.at(-1),['review.reconcile',{id:'full-plan-id'}])
+})
+
+test('确认请求未送达：原单回查仍待审，重新核对只开原单，不重发确认',async()=>{
+  const id='1234567890abcdef1234567890abcdef'
+  const calls:[string,object][]=[]
+  let opened=0
+  const bridge=webBridge(id,async<T>(action:string,data:object={})=>{
+    calls.push([action,data])
+    if(action==='review.open')return {id,status:'pending',review_id:'window-'+(++opened),rows:[video],
+      selected:[0],interactive:true} as T
+    if(action==='review.execute')throw new Error('NETWORK_ERROR')
+    if(action==='review.status')return {id,status:'pending',results:['not_sent']} as T
+    throw new Error('unexpected')
+  })
+  await bridge.proposal()
+  await assert.rejects(bridge.execute!([0],[]),/NETWORK_ERROR/)
+  const status=reviewReply('status',await bridge.status!())
+  assert.deepEqual(status,{id,status:'awaiting_review',canReload:true})
+  assert.equal(calls.length,3)
+  const reopened=reviewReply('open',await bridge.proposal())
+  assert.equal(reopened?.review_id,'window-2')
+  assert.deepEqual(reopened?.selected,[0])
+  assert.deepEqual(calls,[
+    ['review.open',{id}],
+    ['review.execute',{review_id:'window-1',indices:[0],confirmed_deletions:[]}],
+    ['review.status',{review_id:'window-1'}],
+    ['review.open',{id}],
+  ])
+})
+
+test('待审摘要不能代替核对快照；原生取消保留草稿，受理和预检结果照常交付',()=>{
+  const draft={id:'plan',status:'pending',rows:[video],interactive:false,selected:[0]}
+  assert.equal(reviewReply('open',draft),draft)
+  assert.equal(reviewReply('decision',{status:'pending'}),undefined)
+  assert.deepEqual(reviewReply('status',draft),{id:'plan',status:'awaiting_review',canReload:true})
+  for(const result of [
+    {status:'running',results:['not_sent']},
+    {status:'applied',results:['applied']},
+    {status:'blocked',code:'RATE_LIMITED',canReload:true},
+    {status:'uncertain',results:['uncertain']},
+  ])assert.equal(reviewReply('status',result),result)
 })
