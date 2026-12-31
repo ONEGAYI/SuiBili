@@ -90,8 +90,15 @@ def _actor():
         return actor
 
 
-def _unresolved(p):
-    return p["status"] == "uncertain" or "uncertain" in p["results"]
+def _reconciliation(p) -> Literal["available", "unavailable"] | None:
+    """Legacy receipts can say 'uncertain' without a confirmed execution to read back."""
+    if p["status"] in _ACTIVE or p["status"] == "cleared":
+        return None
+    if p["status"] == "uncertain" or "uncertain" in p["results"]:
+        # An interrupted legacy writer may still have display rows. Only the
+        # durable acceptance binds the selection and account for recovery.
+        return "available" if "accepted_at" in p else "unavailable"
+    return None
 
 
 def _details(p):
@@ -133,9 +140,11 @@ def _facts(p):
 
 def summary(p, *, visible=()):
     response = {k: p[k] for k in ("id", "status", "deadline", "results", "error") if k in p}
+    local = not diagnostics.is_mcp()
+    if local and (mode := _reconciliation(p)):
+        response["reconciliation"] = mode
     if p["status"] == "pending" or "accepted_at" not in p:
         return response
-    local = not diagnostics.is_mcp()
     private = local or "favorites_private" in mcp_access.effective()
     items = []
     for fact, result in zip(p.get("facts") or _facts(p), p["results"], strict=True):
@@ -246,7 +255,7 @@ class Inbox:
 
     @staticmethod
     def _expire(p, *, clear=False):
-        if p["status"] in _ACTIVE or p["status"] == "cleared" or _unresolved(p):
+        if p["status"] in _ACTIVE or p["status"] == "cleared" or _reconciliation(p) == "available":
             return
         # Older receipts have no date. Start a retention clock without inventing
         # a creation or completion time for the history view.
@@ -268,7 +277,7 @@ class Inbox:
                 continue
             # Retain the exact selection for GET-only recovery until the last
             # ambiguous route has been resolved. Do not fabricate old evidence.
-            if _unresolved(p) and "accepted_at" in p:
+            if _reconciliation(p) == "available":
                 continue
             added[p["id"]] = _details(p)
             p["archived"] = True
@@ -383,6 +392,8 @@ class Inbox:
                     results=p["results"],
                     items=items,
                 )
+                if mode := _reconciliation(p):
+                    record["reconciliation"] = mode
                 if "completed_at" in p:
                     record["completed_at"] = p["completed_at"]
                 if actor := p.get("actor"):
@@ -456,13 +467,13 @@ class Inbox:
         _local()
         with self._edit() as rows:
             for p in rows:
-                if p["id"] == key and "accepted_at" in p and _unresolved(p):
+                if p["id"] == key and _reconciliation(p) == "available":
                     return p
 
     def record_readback(self, expected, results):
         with self._edit() as rows:
             p = _current(rows, expected, expected["status"])
-            require(p["status"] not in _ACTIVE and _unresolved(p))
+            require(_reconciliation(p) == "available")
             require(p["results"] == expected["results"] and len(results) == len(p["results"]))
             for old, new in zip(p["results"], results, strict=True):
                 require(old == new or (old == "uncertain" and new in {"copied", "applied"}))

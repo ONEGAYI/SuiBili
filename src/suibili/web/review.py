@@ -192,8 +192,14 @@ class Reviews:
         if action in {"review.open", "review.reconcile"}:
             key = data["id"]
             require(isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key))
+            inbox = Inbox(self.home, space)
             if action == "review.open":
-                return await self._open(Inbox(self.home, space), key, device)
+                return await self._open(inbox, key, device)
+            # A stale tab can still send the old button's request. Return the
+            # stored outcome without constructing a platform reader.
+            state = await asyncio.to_thread(inbox.status, key)
+            if state.get("reconciliation") == "unavailable":
+                return _receipt(state)
             checker = await self._checker(space, None)
             return _receipt(await checker.reconcile(key))
 

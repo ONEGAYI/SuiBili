@@ -284,6 +284,8 @@ async def test_crash_recovery_only_reads_and_never_replays_remaining_routes(box,
     desk = Reviewer(reader, fake, fake.lease)
     reader.clear_history()
     assert reader.status(key)["status"] == "uncertain"
+    assert reader.status(key)["reconciliation"] == "available"
+    assert reader.list_records()[0]["reconciliation"] == "available"
     assert reader.list_records()[0]["results"] == ["uncertain", "not_sent"]
     with diagnostics.mcp_call(), pytest.raises(SuiError, match="ACCESS_DENIED"):
         await desk.reconcile(key)
@@ -336,6 +338,63 @@ async def test_zero_send_interrupted_acceptance_never_replays_or_looks_sent(box)
     assert interrupted.status(key)["status"] == "failed"
     assert interrupted.status(key)["results"] == ["not_sent"]
     assert not interrupted.pending(key) and not fake.posts
+
+
+@pytest.mark.parametrize(
+    ("status", "results"),
+    [("uncertain", ["not_sent"]), ("partial", ["applied", "uncertain"])],
+)
+async def test_legacy_unknown_is_history_not_an_endless_recheck(box, monkeypatch, status, results):
+    from suibili.web import review
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("No platform reader or writer for a receipt without a journal")
+
+    monkeypatch.setattr(review, "local_reviewer", unexpected)
+    old = dict(id="9" * 32, status=status, results=results)
+    box.path.parent.mkdir()
+    Store._seal(box.path, json.dumps([old]).encode())
+    service = review.Reviews(box.home)
+
+    async def call(op, **data):
+        return await service.dispatch("review." + op, data, box.space, "browser")
+
+    [record] = (await call("list"))["items"]
+    assert record["items"] == [] and record["created_at"] == 0
+    assert record["reconciliation"] == "unavailable"
+    for op in ("open", "reconcile"):
+        result = await call(op, id=old["id"])
+        assert result["status"] == status and result["results"] == results
+        assert result["reconciliation"] == "unavailable"
+    assert not box.unresolved(old["id"]) and not box.pending(old["id"])
+    assert (await call("list"))["items"] == [record]
+    pending = box.submit([request()])["id"]
+    await call("clear")
+    assert [p["id"] for p in (await call("list"))["items"]] == [pending]
+    with pytest.raises(SuiError, match="INVALID_REQUEST"):
+        await call("reconcile", id=old["id"])
+    rows = json.loads(Store._unseal(box.path))
+    assert any(row["id"] == old["id"] and row["status"] == "cleared" for row in rows)
+    await service.close()
+
+
+def test_interrupted_legacy_writer_with_details_has_no_execution_journal(box, monkeypatch):
+    now = 2_000_000
+    monkeypatch.setattr("suibili.favorite_drafts.time", lambda: now)
+    key = box.submit([request()])["id"]
+    legacy = dict(box.pending(key), status="running", deadline=now + 1, results=["uncertain"])
+    Store._seal(box.path, json.dumps([legacy]).encode())
+    box.clear_history()
+    assert box.status(key)["status"] == "running"
+    now += 2
+    for _ in range(2):  # first recovery, then a read of the archived copy
+        [record] = box.list_records()
+        assert record["items"] and record["status"] == "uncertain"
+        assert record["reconciliation"] == "unavailable"
+    now += 30 * 86400 - 1
+    assert box.list_records()
+    now += 1
+    assert not box.list_records() and not box.pending()
 
 
 def test_legacy_records_do_not_inherit_a_client_or_fabricate_missing_history(box, origin):
