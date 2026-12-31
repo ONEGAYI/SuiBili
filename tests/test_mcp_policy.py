@@ -6,11 +6,13 @@ from types import ModuleType
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from suibili import app, favorites, mcp_access, server
 from suibili.auth.storage import Credentials, Store
 from suibili.contracts import SuiError
+from suibili.network import Network
 
 ACCOUNT = "account-" + "3" * 32
 OTHER = "account-" + "4" * 32
@@ -39,7 +41,8 @@ def home(tmp_path, monkeypatch):
     for key in ("CLIENT", "NAME", "ACCESS", "LIMIT"):
         monkeypatch.delenv("SUIBILI_MCP_" + key, raising=False)
     login(tmp_path)
-    monkeypatch.setattr(app.Api, "get", AsyncMock(side_effect=AssertionError("no network")))
+    offline = httpx.MockTransport(lambda req: pytest.fail("unexpected transport"))
+    monkeypatch.setattr(app, "Network", lambda: Network(transport=offline))
     return tmp_path
 
 
@@ -99,6 +102,141 @@ async def test_binding_is_host_only_and_invalid_identity_never_inherits_startup(
     monkeypatch.setenv("SUIBILI_MCP_NAME", row["name"])
     assert (await call(server.make_server(), "doctor"))["mcp_access"] == []
     assert mcp_access.effective() == []
+
+
+async def test_doctor_matches_same_name_hosts_to_console_without_exposing_binding(home):
+    first, second = connect(), connect("b" * 64)
+    rows = (await web())["clients"]
+    assert len(rows) == 2 and rows[0]["name"] == rows[1]["name"]
+    markers = []
+    for client, row in zip((first, second), rows, strict=True):
+        info = await call(client, "doctor")
+        marker = info["mcp_policy"]["client_marker"]
+        assert marker == row["id"][:10] and row["id"] not in str(info)
+        assert "b" * 64 not in str(info)
+        markers.append(marker)
+    assert len(set(markers)) == 2
+    await web("update", id=rows[0]["id"], grants=[FAV])
+    assert (await call(connect(), "doctor"))["mcp_policy"]["client_marker"] == markers[0]
+    for unbound in (server.make_server(), connect(markers[0])):
+        assert "client_marker" not in (await call(unbound, "doctor"))["mcp_policy"]
+
+
+@pytest.mark.parametrize("code", ["SESSION_EXPIRED", "LOGIN_REQUIRED"])
+async def test_personal_search_reports_inactive_account_before_any_private_read(home, code):
+    client, _ = await enroll(FAV, "history", "toview", limit="favorites,history,toview")
+    if code == "SESSION_EXPIRED":
+        login(home, expired=True)
+    else:
+        Store(home).clear()
+    for scopes in ([FAV], ["history"], ["toview"], [FAV, "history"]):
+        response = await call(client, "search", scopes=scopes)
+        assert response["error"] == code and "登录" in response["next_action"]
+        assert "hint" not in response
+    assert (await call(client, "search", scopes=[FAV], limit=0))["error"] == "INVALID_REQUEST"
+    hard = connect(limit="history")
+    assert (await call(hard, "search", scopes=[FAV]))["error"] == "ACCESS_DENIED"
+
+
+def _search_response(req):
+    route = req.url.path
+    if route == "/x/web-interface/popular":
+        assert "cookie" not in req.headers
+        rows = [{"bvid": f"BV{i:010}", "title": f"热门 {i}"} for i in (1, 2)]
+        return httpx.Response(200, json={"code": 0, "data": {"list": rows, "no_more": True}})
+    assert "cookie" in req.headers
+    if route == "/x/v2/history/toview/web":
+        rows = [
+            {
+                "bvid": f"BV{i:010}",
+                "title": "个人标题",
+                "desc": "个人说明",
+                "pic": "https://i0.hdslb.com/bfs/archive/" + "b" * 40 + ".jpg",
+            }
+            for i in (1, 3)
+        ]
+        return httpx.Response(200, json={"code": 0, "data": {"list": rows}})
+    assert route == "/x/web-interface/nav"
+    return httpx.Response(200, json={"code": -101})
+
+
+@pytest.mark.parametrize(
+    "scopes",
+    [[FAV, "popular"], ["toview", "popular", FAV], ["popular", "toview", FAV]],
+)
+async def test_server_expiry_keeps_verified_anonymous_fields_not_mixed_card_metadata(
+    home, monkeypatch, scopes
+):
+    client, _ = await enroll(FAV, "toview")
+    seen = []
+
+    def respond(req):
+        seen.append(req.url.path)
+        return _search_response(req)
+
+    monkeypatch.setattr(app, "Network", lambda: Network(transport=httpx.MockTransport(respond)))
+    blocks, result = await client.call_tool(
+        "bili_search", {"scopes": scopes, "include": ["description"]}
+    )
+    assert Store(home).load().expired
+    assert len(seen) == len(scopes)
+    assert result["partial_error"] == "SESSION_EXPIRED" and "error" not in result
+    assert {row["title"] for row in result["items"]} == {"热门 1", "热门 2"}
+    for row in result["items"]:
+        assert row["description"] is None and row["cover_url"] is None
+        assert [m["scope"] for m in row["matches"]] == ["popular"]
+    assert "个人" not in str(blocks) and "BV0000000003" not in str(blocks)
+    assert result["coverage"]["popular"]["complete"]
+    assert result["coverage"]["popular"]["matched"] == 2
+    for scope in set(scopes) - {"popular"}:
+        lane = result["coverage"][scope]
+        assert lane["error"] == "SESSION_EXPIRED" and not lane["complete"]
+        assert lane["matched"] == lane["scanned"] == 0
+    assert not result["next_cursor"] and not result["match_updates"]
+    assert "favorites_scope" not in result
+
+
+async def test_new_mixed_tail_is_not_delivered_after_login_expiry(home, monkeypatch):
+    client, _ = await enroll(FAV)
+    monkeypatch.setattr(
+        app, "Network", lambda: Network(transport=httpx.MockTransport(_search_response))
+    )
+    result = await call(client, "search", scopes=[FAV, "popular"], limit=1)
+    assert result["partial_error"] == "SESSION_EXPIRED"
+    assert result["items"][0]["title"] == "热门 1"
+    assert not result["coverage"]["popular"]["complete"] and result["next_cursor"] is None
+    assert "首页" in result["next_action"]
+
+
+async def test_revoke_during_mixed_search_discards_private_updates_and_old_continuation(
+    home, monkeypatch
+):
+    client, cid = await enroll("toview")
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def respond(req):
+        if req.url.path == "/x/web-interface/popular":
+            started.set()
+            await finish.wait()
+        return _search_response(req)
+
+    monkeypatch.setattr(app, "Network", lambda: Network(transport=httpx.MockTransport(respond)))
+    args = dict(scopes=["toview", "popular"], limit=1)
+    first = await call(client, "search", **args)
+    assert first["items"][0]["title"] == "个人标题" and first["next_cursor"]
+    task = asyncio.create_task(call(client, "search", **args, cursor=first["next_cursor"]))
+    await asyncio.wait_for(started.wait(), 2)
+    await web("update", id=cid, grants=[])
+    await web("update", id=cid, grants=["toview"])
+    finish.set()
+    result = await task
+    assert result["partial_error"] == "ACCESS_DENIED"
+    assert [row["title"] for row in result["items"]] == ["热门 2"]
+    assert "首页" in result["next_action"]
+    assert not result["match_updates"] and result["next_cursor"] is None
+    assert "BV0000000001" not in str(result) and "个人" not in str(result)
+    replay = await call(client, "search", **args, cursor=first["next_cursor"])
+    assert replay["error"] == "INVALID_CURSOR"
 
 
 async def test_direct_grants_and_clear_survive_restart_without_reimport_or_account_leak(home):
@@ -389,19 +527,11 @@ async def test_corrupt_policy_never_restores_bootstrap_or_changes_original(home,
 async def test_expired_mixed_search_preserves_public_hits_without_offer_to_apply(home, monkeypatch):
     service, _ = await enroll(FAV)
     login(home, expired=True)
-    mock = AsyncMock(
-        return_value={
-            "items": [{"title": "公开命中"}],
-            "coverage": {
-                "site": {"complete": True},
-                "favorites": {"complete": False, "error": "ACCESS_DENIED"},
-            },
-            "partial_error": "ACCESS_DENIED",
-        }
-    )
-    monkeypatch.setattr(app, "discover", mock)
-    result = await call(service, "search", scopes=["site", FAV], query="课程")
-    assert result["items"] == [{"title": "公开命中"}]
+    mock = Mock(side_effect=_search_response)
+    monkeypatch.setattr(app, "Network", lambda: Network(transport=httpx.MockTransport(mock)))
+    result = await call(service, "search", scopes=["popular", FAV])
+    assert mock.call_count == 1 and mock.call_args.args[0].url.path.endswith("/popular")
+    assert [row["title"] for row in result["items"]] == ["热门 1", "热门 2"]
     assert result["partial_error"] == result["coverage"][FAV]["error"] == "SESSION_EXPIRED"
     assert "hint" not in result and "登录" in result["next_action"]
 

@@ -3,7 +3,7 @@
 import argparse
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -116,6 +116,8 @@ class View:
 
     def describe(self) -> dict:
         result = {"source": self.source, "restricted": ordered(ALL - self.limit)}
+        if self.source in ("startup", "management"):
+            result["client_marker"] = access_policy.client_marker(self.connection.client_id)
         if self.error:
             result["inactive"] = self.error
         return result
@@ -251,6 +253,14 @@ def effective() -> list[str]:
         # A caller without an authenticated connection has no way to validate a binding.
         return []
     return ordered(allowed(_startup() & _limit()))
+
+
+def denial_code(scopes: Collection[str]) -> str:
+    """A host ban comes first. Otherwise a missing login is not a missing grant."""
+    view = _view.get()
+    if view and view.error and (view.source == "unavailable" or view.limit.intersection(scopes)):
+        return view.error
+    return "ACCESS_DENIED"
 
 
 def recheck() -> View | None:

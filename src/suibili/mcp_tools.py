@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from . import diagnostics, mcp_access
 from .access_policy import DEPENDENTS
 from .contracts import SuiError
+from .explore.search_flow import SearchPage
 
 
 def _console(boot: dict | None) -> dict | None:
@@ -215,6 +216,8 @@ class PolicyServer(FastMCP):
             result["next_action"] = "续点失效，请按当前范围从首页重新查询。"
         elif failure == "RATE_LIMITED":
             result["next_action"] = "停止请求；限制解除后，有 next_cursor 时从该处续查。"
+        elif failure in ("LOGIN_REQUIRED", "SESSION_EXPIRED") and name == "bili_search":
+            result["next_action"] = "请本人确认登录后，按当前范围从首页重新查询。"
         elif failure in ("LOGIN_REQUIRED", "SESSION_EXPIRED") and view.source == "management":
             result["next_action"] = "请本人在管理台确认登录后再查询。"
         elif failure in ("asr_disabled", "asr_config_missing", "asr_provider_unknown"):
@@ -239,6 +242,7 @@ class PolicyServer(FastMCP):
     async def _invoke(self, fn, args: dict, view: mcp_access.View):
         name = fn.__name__
         result = {}
+        payload = None
         try:
             required = _required(name, args)
             missing = next((s for s in required if s not in view.grants), None)
@@ -252,7 +256,8 @@ class PolicyServer(FastMCP):
             if missing:
                 result = _denial(view, missing)
             else:
-                result = dict(await fn(**args))
+                payload = await fn(**args)
+                result = dict(payload)
                 if required or name in (
                     "bili_doctor",
                     "bili_search",
@@ -262,7 +267,12 @@ class PolicyServer(FastMCP):
                     view = mcp_access.recheck()
         except SuiError as exc:
             accepted = result.get("id")
-            result = {"error": exc.code}
+            if name == "bili_search" and isinstance(payload, SearchPage):
+                result = payload.public_only(exc.code)
+                if exc.code == "ACCESS_DENIED" and ("partial_error" in result or "error" in result):
+                    result["next_action"] = "账号或权限已变化，请按当前范围从首页重新查询。"
+            else:
+                result = {"error": exc.code}
             if name in ("bili_fav_propose", "bili_access_request") and accepted:
                 result.update(
                     acceptance="unknown",
