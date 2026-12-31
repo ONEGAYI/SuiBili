@@ -1,14 +1,17 @@
 """Account-bound favorite proposals. MCP can enqueue and inspect, never execute."""
 
+import asyncio
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from threading import Event
 from time import time
 
-from . import app, diagnostics, favorite_folders
+from . import app, diagnostics, favorite_folders, mcp_access
+from .auth.storage import Store
 from .contracts import SuiError
 from .cover_links import cover_key
-from .favorite_drafts import _CHANGES, Change, Inbox, summary, validate_plan
+from .favorite_drafts import _CHANGES, PREFLIGHT_RETRY, Change, Inbox, summary, validate_plan
 from .favorite_folders import (
     CheckedFolder,
     FolderChange,
@@ -17,7 +20,14 @@ from .favorite_folders import (
     require,
 )
 from .favorite_hints import FRESH_SECONDS, RecentFavorites, projection
-from .favorite_reconcile import VideoReads, folder_indexes, readback_indexes, video_page
+from .favorite_reconcile import (
+    VideoReads,
+    folder_indexes,
+    readback_indexes,
+    recover_readback,
+    video_outcome,
+    video_page,
+)
 from .library import folder_visibility, invalid_candidate
 from .network import Api, Network
 from .network.favorites import Rejected, Writer
@@ -36,7 +46,13 @@ def handoff(plan):
     if plan["status"] == "pending":
         from .desktop import request_review
 
+        if diagnostics.is_mcp():
+            mcp_access.recheck()
         plan["window"] = request_review(plan["id"], app.home())
+        if plan["window"] == "web":
+            from .web.host import running_url
+
+            plan["review_url"] = running_url(app.home())
     return plan
 
 
@@ -218,13 +234,17 @@ def _dependents(rows, stale):
 class Reviewer:
     """Local-only executor. No write without the opt-in, a frozen selection and native consent."""
 
-    def __init__(self, inbox, api, lease, *, enabled=False, confirm=None, request_id=None):
+    def __init__(
+        self, inbox, api, lease, *, enabled=False, confirm=None, request_id=None, guard=None
+    ):
         self.inbox = inbox
         self.api = api
         self.lease = lease
         self.enabled = enabled is True
         self.request_id = request_id
         self.confirm = confirm
+        self.guard = guard
+        self._accepted = False
         self.plan = None
         self.checked = ()
         self.mid = None
@@ -236,8 +256,17 @@ class Reviewer:
         self._cancelled.set()
 
     def _check(self):
-        if self._cancelled.is_set():
+        if self._cancelled.is_set() and not self._accepted:
             raise SuiError("SESSION_BUSY")
+
+    def _authorize(self):
+        self._check()
+        if diagnostics.is_mcp():
+            raise SuiError("ACCESS_DENIED")
+        if self._accepted:
+            raise SuiError("SESSION_BUSY")
+        if self.guard:
+            self.guard()
 
     async def _snapshot(self, api, changes, indexes, last_pages, pages, *, recheck=False):
         videos = {}
@@ -256,19 +285,15 @@ class Reviewer:
             hint = self._hints.get(key)
             if hint and "page" in hint[1]:
                 self._pages.setdefault(key, hint[1]["page"])
-            # Hints are for presentation only. Membership and identity are checked
-            # against fresh indexes or a per-resource membership query at each step.
-            if (
-                hint
-                and 0 <= now - hint[0] < FRESH_SECONDS
-                and not (recheck and c.action == "cleanup")
-            ):
-                row = hint[1]
-                if idx and (2, row["id"]) not in idx.members:
+            # Compact IDs prove membership but not availability. Page numbers
+            # remain useful at preflight; prior titles/validity flags do not.
+            if hint and 0 <= now - hint[0] < FRESH_SECONDS:
+                if idx and (2, hint[1]["id"]) not in idx.members:
                     stale[c] = Stale(c, "来源夹已没有此视频")
                     continue
-                videos[key] = row
-                continue
+                if not recheck:
+                    videos[key] = hint[1]
+                    continue
             if key in self._pages:
                 needed.append((c.source, self._pages[key]))
             elif idx and c.action != "cleanup" and c.source in last_pages:
@@ -326,23 +351,47 @@ class Reviewer:
         return tuple(checked.values())
 
     async def open(self):
-        if diagnostics.is_mcp():
-            raise SuiError("ACCESS_DENIED")
+        self._authorize()
         key = self.plan["id"] if self.plan else self.request_id
         p = self.inbox.pending(key)
         if not p:
             self.checked = ()
             return {"status": "empty"}
         self.plan = p
+        self.checked = ()
         with diagnostics.approval(self.inbox.home, "review_open", p["id"]) as trace:
             result = await self._open(p)
             trace.receipt(result)
             return result
 
-    async def _open(self, p):
-        self.checked = ()
+    def _indices(self, selection):
+        self._authorize()
+        require(self.plan and self.checked and isinstance(selection, list))
+        require(all(type(i) is int and 0 <= i < len(self.checked) for i in selection))
+        chosen = sorted(set(selection))
+        require(len(chosen) == len(selection))
+        return chosen
+
+    async def revise(
+        self, indices: list[int], *, action: str | None = None, target: int | None = None
+    ) -> dict:
+        """Only the owner may change the routing of existing video rows."""
+        chosen = self._indices(indices)
+        self.inbox.assert_current(self.plan)
+        require(chosen and (action is not None or target is not None))
+        require(action in (None, "move", "copy"))
+        require(target is None or (type(target) is int and 0 < target < 2**63))
+        edits = list(self.plan["changes"])
+        for i in chosen:
+            old = edits[i]
+            require(old["action"] in ("move", "copy") or (old["action"] == "add" and not action))
+            require(target is None or target != old.get("source"))
+            edits[i] = dict(old, action=action or old["action"], target=target or old["target"])
+        return await self._open(self.plan, edits, chosen)
+
+    async def _open(self, p, edits=None, revised=()):
         self._pages.clear()
-        changes = _CHANGES.validate_python(p["changes"])
+        changes = _CHANGES.validate_python(edits if edits is not None else p["changes"])
         validate_plan(changes)
         for key, entry in p.get("hints", {}).items():
             c = changes[int(key)]
@@ -358,7 +407,10 @@ class Reviewer:
                     self._pages[c.source, c.bvid] = hint[1]["page"]
         self._check()
         async with self.api.pool():
-            self.mid = owner(await self.api.get("profile"))
+            mid = owner(await self.api.get("profile"))
+            if revised and mid != self.mid:
+                raise SuiError("SESSION_BUSY")
+            self.mid = mid
             folders = [c for c in changes if isinstance(c, FolderChange)]
             videos = [c for c in changes if isinstance(c, Change)]
             catalog = await self.api.get("folders", up_mid=self.mid) if folders else None
@@ -397,7 +449,7 @@ class Reviewer:
                 rows = await self._snapshot(self.api, videos, indexes, last_pages, pages)
                 by_change.update(zip(videos, rows, strict=True))
             checked = [by_change[c] for c in changes]
-        self._check()
+        self._authorize()
         stale = {i for i, item in enumerate(checked) if isinstance(item, Stale)}
         for i in _dependents(checked, stale):
             if i not in stale:
@@ -408,45 +460,96 @@ class Reviewer:
             for i, item in enumerate(checked)
             if not isinstance(item, Stale) and str(i) in saved and saved[str(i)] == item.identity()
         }
+        for i in revised:
+            # An explicit target edit need not drop a checked row. It cannot
+            # silently accept a changed resource, source, or unrelated action.
+            item = checked[i]
+            require(isinstance(item, Checked))
+            old = self.checked[i]
+            if str(i) in saved and isinstance(old, Checked):
+                source = item.change.source
+                if (
+                    item.identity()[:4] == saved[str(i)][:4]
+                    and item.folders.get(source) == old.folders.get(source)
+                    and item.change.target != old.change.target
+                ):
+                    matched[str(i)] = item.identity()
         # Even an otherwise valid move can lose its checkmark (for example,
         # the target has been renamed). Do not restore a larger removal alone.
         for i in _dependents(checked, map(int, saved.keys() - matched.keys())):
             matched.pop(str(i), None)
         # Reopening can forget stale choices; it never selects new ones.
-        self.inbox.save(p, matched, reviewed=True)
+        self.inbox.save(p, matched, reviewed=True, changes=edits)
         self.checked = tuple(checked)
+        original = p.get("original", p["changes"])
         return {
             **summary(p),
+            "revision": p.get("revision", 0),
             "enabled": self.enabled,
             "interactive": self.request_id is not None,
-            "selected": [int(key) for key in matched],
-            "rows": [item.display() for item in self.checked],
+            "selected": sorted(map(int, matched)),
+            "rows": [
+                dict(item.display(), original=original[i].copy())
+                for i, item in enumerate(self.checked)
+            ],
         }
 
     def save_selection(self, selection):
-        self._check()
-        require(self.plan and self.checked and isinstance(selection, list))
-        require(all(type(i) is int and 0 <= i < len(self.checked) for i in selection))
-        chosen = sorted(set(selection))
-        require(len(chosen) == len(selection))
+        chosen = self._indices(selection)
         require(not any(isinstance(self.checked[i], Stale) for i in chosen))
         self.inbox.save(self.plan, {str(i): self.checked[i].identity() for i in chosen})
         return chosen
 
     def reject(self):
+        self._authorize()
         require(self.plan is not None)
         return self.inbox.advance(self.plan, "pending", "rejected")
 
-    async def execute(self, selection):
+    async def reconcile(self, proposal_id: str) -> dict:
+        """Owner-initiated recovery. The writer and native confirmation are not involved."""
+        self._authorize()
+        with self.inbox.execution():
+            p = self.inbox.unresolved(proposal_id)
+            if not p:
+                return self.inbox.status(proposal_id)
+            results = p["results"].copy()
+            changes = _CHANGES.validate_python(p["changes"])
+            try:
+                async with self.api.pool():
+                    require(owner(await self.api.get("profile")) == p["mid"])
+                    await recover_readback(self.api, p, changes, results, self._check)
+            finally:
+                # Keep facts established before another read failed or was rate limited.
+                self._authorize()
+                if results != p["results"]:
+                    self.inbox.record_readback(p, results)
+            return self.inbox.status(proposal_id)
+
+    async def execute(self, selection, *, accepted: Callable[[dict], None] | None = None):
         if diagnostics.is_mcp() or not self.confirm:
             raise SuiError("ACCESS_DENIED")
+        delivery_error = None
+
+        def notify(receipt):
+            nonlocal delivery_error
+            # A broken browser response channel cannot cancel an accepted write.
+            try:
+                accepted(receipt)
+            except Exception as exc:
+                delivery_error = exc
+
         with diagnostics.approval(
             self.inbox.home, "review_execute", (self.plan or {}).get("id", "")
         ) as trace:
             with self.inbox.execution():
-                result = await self._execute(selection)
+                try:
+                    result = await self._execute(selection, notify if accepted else None)
+                finally:
+                    self._accepted = False
             trace.receipt(result)
-            return result
+        if delivery_error:
+            raise delivery_error
+        return result
 
     async def _preflight(self, api, chosen):
         """Only confirmed, unchanged rows can reach the writer. Global errors still abort."""
@@ -480,22 +583,27 @@ class Reviewer:
         baseline = {fid: idx.members for fid, idx in indexes.items() if idx}
         return stale.union(_dependents(self.checked, stale)), baseline
 
-    async def _execute(self, selection):
+    async def _execute(self, selection, accepted):
         if not self.enabled and not (self.plan and self.request_id == self.plan["id"]):
             raise SuiError("ACCESS_DENIED")
         require(selection)
         chosen = self.save_selection(selection)
+        expected = self.plan.copy()
         if self.confirm([self.checked[i] for i in chosen]) is not True:
             return self.inbox.status(self.plan["id"])
-        self._check()
+        self._authorize()
         results = ["stale" if isinstance(item, Stale) else "skipped" for item in self.checked]
         for i in chosen:
             results[i] = "not_sent"
-        self.inbox.advance(self.plan, "pending", "running", results)
+        receipt = self.inbox.advance(expected, "pending", "running", results, mid=self.mid)
+        self._accepted = True
         final = "applied"
         error = None
         try:
             with self.lease(self.inbox.space) as (api, post):
+                if accepted is not None:
+                    accepted(receipt)
+                    await asyncio.sleep(0)
                 async with api.pool():
                     excluded, baseline = await self._preflight(api, chosen)
                     for i in excluded.intersection(chosen):
@@ -512,7 +620,7 @@ class Reviewer:
         except Exception as exc:
             # Never retry: a timed-out server may have committed the request.
             error = exc.code if isinstance(exc, SuiError) else "INTERNAL_ERROR"
-            if error in {"RATE_LIMITED", "BAD_RESPONSE"} and all(
+            if error in PREFLIGHT_RETRY and all(
                 s in {"not_sent", "skipped", "stale"} for s in results
             ):
                 # No POST began. Keep this plan, but require a new review and native confirmation.
@@ -618,6 +726,7 @@ class Reviewer:
         diagnostics.begin_group()
         c = items[0].change
         folders = isinstance(items[0], CheckedFolder)
+        form = None
         if folders and c.action == "rename_folder":
             self._check()
             fresh = await favorite_folders.prepare_rename(api, self.mid, items[0])
@@ -625,10 +734,11 @@ class Reviewer:
                 results[group[0]] = "stale"
                 return True
             items = [fresh]
+            form = {str(group[0]): fresh.identity()}
         self._check()
         for i in group:
             results[i] = "uncertain"
-        self.inbox.advance(self.plan, "running", "running", results)
+        self.inbox.advance(self.plan, "running", "running", results, form=form)
         self._check()
         lost_ack = None
         try:
@@ -679,15 +789,7 @@ class Reviewer:
 
         def record(i, actual):
             item = self.checked[i]
-            # Copy retains the source; a native move must change both memberships.
-            expected = {
-                fid: (title, attr, fid == c.target or c.action == "copy")
-                for fid, (title, attr, _) in item.folders.items()
-            }
-            if actual == expected:
-                results[i] = "applied"
-            elif c.action == "move" and actual == {**expected, c.source: item.folders[c.source]}:
-                results[i] = "copied"
+            results[i] = video_outcome(c, item.folders, actual)
 
         # Preserve all already established outcomes even when the first
         # wave of residual lookups fails or is rate-limited.
@@ -718,18 +820,37 @@ async def local_reviewer(enabled, confirm, *, request_id=None):
     if not cookies:
         raise SuiError("LOGIN_REQUIRED")
     space = await auth.note_space(expected_ticket=cookies["SESSDATA"])
+    home = app.home()
+    store = Store(home)
+    state = store.load()
+    if state.expired or state.note_space != space or state.ticket != cookies["SESSDATA"]:
+        raise SuiError("SESSION_BUSY")
+    session_id = state.session_id
+
+    def guard():
+        current = store.load()
+        if (
+            current.expired
+            or current.note_space != space
+            or current.session_id != session_id
+            or (session_id is None and current.ticket != cookies["SESSDATA"])
+        ):
+            raise SuiError("SESSION_BUSY")
 
     @contextmanager
     def lease(expected):
-        with auth.favorite_lease(expected) as current:
+        with auth.favorite_lease(expected, session_id=session_id) as current:
+            if session_id is None and current["SESSDATA"] != cookies["SESSDATA"]:
+                raise SuiError("SESSION_BUSY")
             network = Network()
             yield Api(network, current), Writer(network, current)
 
     return Reviewer(
-        Inbox(app.home(), space),
+        Inbox(home, space),
         Api(Network(), cookies),
         lease,
         enabled=enabled,
         confirm=confirm,
         request_id=request_id,
+        guard=guard,
     )

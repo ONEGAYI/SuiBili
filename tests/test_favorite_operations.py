@@ -304,7 +304,9 @@ async def test_legacy_running_stays_protected_until_its_own_deadline(box, monkey
     assert len(fake.posts) == 1
 
 
-def test_history_limit_applies_only_to_finished_receipts(box):
+def test_finished_receipts_expire_by_age_not_count(box, monkeypatch):
+    now = [1000]
+    monkeypatch.setattr("suibili.favorite_drafts.time", lambda: now[0])
     keep = box.submit([request("remove")])["id"]
     old = box.submit([request()])["id"]
     finished = []
@@ -315,9 +317,13 @@ def test_history_limit_applies_only_to_finished_receipts(box):
     box.advance(box.pending(old), "pending", "rejected")
     assert box.pending()["id"] == keep
     assert box.status(old)["status"] == "rejected"
+    assert box.status(finished[0])["status"] == "rejected"
+    now[0] += 30 * 86400 - 1
+    assert len(box.list_records()) == 26
+    now[0] += 1
     with pytest.raises(SuiError, match="INVALID_REQUEST"):
         box.status(finished[0])
-    assert box.status(finished[1])["status"] == "rejected"
+    assert [row["id"] for row in box.list_records()] == [keep]
 
 
 async def test_same_account_no_overlap_no_lost_drafts_or_double_confirmation(box):
@@ -457,6 +463,9 @@ async def test_auto_handoff_and_reopen_only_existing_pending(box, tmp_path, monk
         return box
 
     calls = []
+    (tmp_path / "config.toml").write_text('[review]\nmode = "desktop"\n')
+    monkeypatch.setattr(mcp_access, "actor", lambda: "client-" + "a" * 32, raising=False)
+    monkeypatch.setattr(mcp_access, "recheck", lambda: None, raising=False)
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
     monkeypatch.setattr(favorites, "_inbox", inbox)
     monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
@@ -481,7 +490,10 @@ async def test_auto_handoff_and_reopen_only_existing_pending(box, tmp_path, monk
         assert (await favorites.open_proposal(key))["window"] == "requested"
         assert calls[-1][0][-1] == key
     box.advance(box.pending(key), "pending", "rejected")
-    with diagnostics.mcp_call():
+    with (
+        mcp_access.override(frozenset({"favorites", "favorite_proposals"})),
+        diagnostics.mcp_call(),
+    ):
         assert (await favorites.open_proposal(key))["status"] == "rejected"
     assert len(calls) == 3 and box.pending()["id"] == other["id"]
     traces = diagnostics.recent(tmp_path, plan=key[:8])
@@ -500,11 +512,17 @@ async def test_window_failure_keeps_pending_id(box, tmp_path, monkeypatch):
     def failed(*a, **kw):
         raise OSError("not available")
 
+    (tmp_path / "config.toml").write_text('[review]\nmode = "desktop"\n')
+    monkeypatch.setattr(mcp_access, "actor", lambda: "client-" + "a" * 32, raising=False)
+    monkeypatch.setattr(mcp_access, "recheck", lambda: None, raising=False)
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
     monkeypatch.setattr(favorites, "_inbox", inbox)
     monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
     monkeypatch.setattr(desktop.subprocess, "Popen", failed)
-    with diagnostics.mcp_call():
+    with (
+        mcp_access.override(frozenset({"favorites", "favorite_proposals"})),
+        diagnostics.mcp_call(),
+    ):
         result = await propose([request()])
     assert result["window"] == "unavailable" and result["id"] == box.pending()["id"]
     trace = diagnostics.recent(tmp_path, plan=result["id"][:8])[-1]
