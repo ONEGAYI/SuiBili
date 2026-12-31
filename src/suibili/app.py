@@ -346,14 +346,14 @@ async def discover(
         if recent is not None:
             recent.bind(favorites)
         if private is None and len(requested) == len(q.scopes):
-            raise SuiError(login_error if allowed else "ACCESS_DENIED")
+            raise SuiError(login_error if allowed else mcp_access.denial_code(requested))
         flow = state.private
 
     async def fetch(scope: str, position):
         if scope not in PERSONAL:
             return await native.fetch(anonymous, q, scope, position)
         if scope not in grants:
-            raise SuiError("ACCESS_DENIED")
+            raise SuiError(mcp_access.denial_code({scope}))
         if private is None:
             raise SuiError(login_error)
         with state.reading(scope, recent) as cache, track_expiry(cookies, auth.expire_if_current):

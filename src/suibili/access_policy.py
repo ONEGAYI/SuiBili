@@ -42,6 +42,11 @@ def _id() -> str:
     return uuid4().hex
 
 
+def client_marker(key: str) -> str:
+    """Public cross-check shown in the console, unrelated to the host's private binding."""
+    return key[:10]
+
+
 class _Record(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -111,7 +116,10 @@ class Policy(_Record):
                     if req.client_id == key and req.status == "pending" and req.scope not in limit:
                         req.status = "expired"
             return key
+        markers = {client_marker(k) for k in self.clients}
         key = _id()
+        while client_marker(key) in markers:
+            key = _id()
         self.clients[key] = Client(binding=binding, name=name, initial=initial, limit=limit)
         return key
 
