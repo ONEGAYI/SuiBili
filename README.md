@@ -111,7 +111,7 @@ https://github.com/ONEGAYI/SuiBili
 **安装发布版**。用 uv 安装 [GitHub Release](https://github.com/ONEGAYI/SuiBili/releases/latest) 的 Python 包，已含本机 Web 管理台和 Windows 收藏审批台。不用另装播放器、浏览器插件或 Node.js。
 
 ```powershell
-uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v1.0.0/suibili-1.0.0-py3-none-any.whl
+uv tool install https://github.com/ONEGAYI/SuiBili/releases/download/v1.0.1/suibili-1.0.1-py3-none-any.whl
 suibili --version
 suibili doctor
 ```
