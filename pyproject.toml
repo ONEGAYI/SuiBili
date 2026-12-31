@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "suibili"
-version = "0.9.1"
-description = "SuiBili: local-first Bilibili CLI, stdio MCP and Windows favorites desk"
+version = "1.0.0"
+description = "SuiBili: local-first Bilibili CLI, stdio MCP, local Web console and Windows favorites desk"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

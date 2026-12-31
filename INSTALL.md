@@ -4,15 +4,15 @@
 
 > 从 https://github.com/ONEGAYI/SuiBili 安装当前 main 的 CLI、MCP 和 Windows 审批台，创建当前用户的开始菜单入口。把我指定的客户端接到同一安装，保留已有权限；收藏整理允许读收藏和提交提案，不允许代我批准。请做离线自检，列出实际生效位置和仍需我操作的步骤。
 
-手机上由 Linux 引擎运行 Agent 时，先看[单手机安装](#mobile)。**区分安装来源**：v0.9.1 发布包只有 Windows 桌面审批台。Web、可信客户端登记及下述权限变化属于开发版；安装含这些功能的源码或对应 wheel，用 `suibili desk --help` 确认有 `web` 和 `web-stop`，不要只看版本号或假定远端 main 已包含改动。
+手机上由 Linux 引擎运行 Agent 时，先看[单手机安装](#mobile)。本机 Web、可信客户端登记和动态授权从 v1.0.0 起提供。用 `suibili desk --help` 确认实际启动的程序有 `web` 和 `web-stop`。
 
-**升级影响**：开发版 MCP 的 `favorites` 只读本人公开夹，Windows 旧配置也收紧。需要读私密夹时再由本人另授 `favorites_private`，不要替用户补开。旧版的 `favorites` 可能读到私密夹，回退前请看[隔离与回退](#rollback)。
+**升级影响**：v1.0.0 起，MCP 的 `favorites` 只读本人公开夹，Windows 旧配置也收紧。需要读私密夹时再由本人另授 `favorites_private`，不要替用户补开。旧版的 `favorites` 可能读到私密夹，回退前请看[隔离与回退](#rollback)。
 
 ## 1. 确定目标与安装方式
 
 - Windows 桌面完整版：推荐 64 位 Python 3.13、[uv](https://docs.astral.sh/uv/getting-started/installation/)、Git 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。uv 可按需获取 Python。无权安装缺少的前置软件时先说明缺哪一项。
 - 先看 `uv tool list --show-paths`，记录原始来源、Python 路径与注册方式。Windows 再看 `Get-Command suibili,suibili-mcp -All`，Linux 用 `command -v suibili suibili-mcp`。首次找不到命令很正常。
-- 升级前确认没有正在执行的批次，关桌面窗口、暂停各宿主的 SuiBili，再用原安装的 `suibili desk web-stop` 停掉开发版管理台。关闭网页或断开 MCP 不会停止共享服务。保留原安装资料并私下备份完整数据目录，不向 Agent 展示内容。
+- 升级前确认没有正在执行的批次，关闭桌面窗口、暂停各宿主的 SuiBili。如果旧版提供 `suibili desk web-stop`，用它停止共享管理台。关闭网页不等于停服。保留原安装资料并私下备份完整数据目录，不向 Agent 展示内容。
 - **Windows 额外检查占用**：用 `Get-Process suibili,suibili-mcp -ErrorAction SilentlyContinue` 检查启动器；使用 Python 模块启动的实例还要在对应宿主确认。若仍在用，暂缓重装，不要杀客户端或删除登录目录。uv 可能先移除部分旧文件，再因启动器被锁而报错。
 - **确认安装来源**。从 v0.7.0 起，[正式版 wheel](https://github.com/ONEGAYI/SuiBili/releases/latest) 已包含 Windows 审批台。要装仓库当前版则用下面的 Git 地址；指定提交时把 `main` 换成核实过的提交号。仓库已克隆时也可在根目录将 Git 地址换成 `.`，不是 `reference/` 或 `prototypes/`。不要用 editable 安装。
 
@@ -36,12 +36,12 @@ if ($LASTEXITCODE) { throw "请先修复审批台依赖" }
 
 <a id="mobile"></a>
 
-### 单手机与无桌面 Linux（开发版）
+### 单手机与无桌面 Linux
 
-在**运行 Agent 的 Linux 环境**中准备 Python 3.11+ 和 uv。浏览器须能直达该环境的 `127.0.0.1`；这不是连接远程服务器的方案。默认使用本机密钥，如需 Secret Service 请先看下方「数据与入口设置」。首次安装在含本功能的 SuiBili 源码根目录执行，或把 `.` 换成对应 wheel 的绝对路径：
+在**运行 Agent 的 Linux 环境**中准备 Python 3.11+ 和 uv。浏览器须能直达该环境的 `127.0.0.1`；这不是连接远程服务器的方案。默认使用本机密钥，如需 Secret Service 请先看下方「数据与入口设置」。首次安装可用以下命令。已下载的 wheel 可以用本机文件路径替换链接：
 
 ```sh
-uv tool install --python 3.13 . &&
+uv tool install --python 3.13 https://github.com/ONEGAYI/SuiBili/releases/download/v1.0.0/suibili-1.0.0-py3-none-any.whl &&
 bin=$(uv tool dir --bin) &&
 "$bin/suibili" --version &&
 "$bin/suibili" doctor &&
@@ -56,7 +56,7 @@ printf '%s\n' "$bin/suibili-mcp"
 
 **真机验收待办**：DSH Go 的回环探针只证明网页可达。相册扫码与切回、重启 Agent / 引擎 / 手机后保持登录、本人审批及断线回查仍需本人在真机分别验证。
 
-### 数据与入口设置（开发版）
+### 数据与入口设置
 
 Linux 使用私有目录（`0700`）和私有文件（`0600`）。新库默认在 Windows 用用户级 DPAPI，在 Linux 用本机随机密钥加密。Linux 如需 Secret Service，在首次建库前选装项目的 `secret-service` 额外依赖，确保会话 D-Bus 和已解锁的默认密钥集合可用，并在数据目录的 `config.toml` 设 `[credentials]` 的 `backend = "secret_service"`。已有库跟随原后端。缺钥、锁定或损坏时保留原件，先恢复原后端和一致备份，不能改用明文；需要重建时由本人明确指定新空目录。
 
@@ -77,9 +77,9 @@ Linux 使用私有目录（`0700`）和私有文件（`0600`）。新库默认�
 | --- | --- |
 | 只看公开内容 | 无额外参数，并确保没有从环境继承私有权限 |
 | 搜索并查看封面图片 | `--access media`（仅取链接不需要此权限；该权限也允许媒体提取） |
-| 读取本人收藏（开发版仅公开夹） | `--access favorites` |
-| 收藏整理、投递到核对台（开发版仅公开夹） | `--access favorites,favorite_proposals` |
-| 另读私密夹（仅开发版，须本人授权） | `--access favorites,favorites_private`；提案另加 `favorite_proposals` |
+| 读取本人收藏（仅公开夹） | `--access favorites` |
+| 收藏整理、投递到核对台（仅公开夹） | `--access favorites,favorite_proposals` |
+| 另读私密夹（须本人授权） | `--access favorites,favorites_private`；提案另加 `favorite_proposals` |
 
 `--access` 是唯一一份逗号分隔清单，**覆盖**而非叠加 `SUIBILI_MCP_ACCESS`。已有配置应先确认有效值，再按授权合并去重。不要把别人的历史、媒体、笔记或 ASR 权限当作安装默认值。禁止将 `--enable-writes` 写入 MCP、快捷方式、环境变量或自启项。
 
@@ -93,7 +93,7 @@ command = 'C:\Users\your-name\.local\bin\suibili-mcp.exe'
 args = ["--access", "favorites,favorite_proposals"]
 ```
 
-### 按客户端长期授权（开发版）
+### 按客户端长期授权
 
 **旧式客户端**：`bili_doctor` 显示 `mcp_policy.source=legacy` 时，管理台清权不改宿主的启动清单。要收回权限，在宿主里修改 `--access` 或 `SUIBILI_MCP_ACCESS`。只删除 `--access` 会重新启用环境授权；全部撤销要同时移除两处授权，重启对应 MCP，再核对 `mcp_access`。
 
@@ -108,7 +108,7 @@ args = ["--access", "favorites,favorite_proposals"]
 
 1. 离开仓库，在普通目录确认 CLI 和所选入口仍可用（Windows 桌面自检或本机 Web 启动）。仅在用户同意打开窗口或隔离桌面时试用 `suibili desk sample`。不要用读取真实个人数据或写入来冒充安装检查。
 2. 重新加载对应服务或新建会话。在**每个目标宿主**调用 `bili_doctor` 核对 `mcp_access`，允许提案时应看到 `bili_fav_propose`、`bili_fav_open` 和 `bili_fav_status`，没有批准工具。若仍是旧进程，明确标成“配置已改，等待重载”，不能把磁盘配置当作生效结果。若仅能独立启动配置做握手，也应注明。
-3. 本人需要账号功能时才在 Windows 执行 `suibili login` 或用开发版管理台扫码。提案由本人在桌面系统窗口或已绑定的 Web 入口确认；重开用 `bili_fav_open`，不重新投递。没有登录不妨碍安装验收。操作详情见 `suibili help favorites`。
+3. 本人需要账号功能时才在 Windows 执行 `suibili login` 或用本机管理台扫码。提案由本人在桌面系统窗口或已绑定的 Web 入口确认；重开用 `bili_fav_open`，不重新投递。没有登录不妨碍安装验收。操作详情见 `suibili help favorites`。
 4. 截图、音轨和短片另需 PATH 中的 FFmpeg；OCR 依赖 Windows 语言组件。转写服务需另行配置，不自动安装模型或启动付费服务。用 `suibili doctor` 报告可用性，不把可选项缺失说成核心安装失败。
 5. 交付实际安装来源、两条启动器路径、开始菜单或本机地址、每个宿主的权限和重载状态。区分程序可用、宿主生效、本人真机验收。
 

@@ -1,6 +1,6 @@
 # SuiBili 收藏整理 · Windows 审批台与本机 Web
 
-安装见 [INSTALL.md](../../INSTALL.md)。v0.9.1 发布包使用 Windows 审批台。下文真实收藏的权限收紧、Web、修改建议与 30 天历史适用于开发版；[离线演练](#离线演练)独立于真实账号。
+安装见 [INSTALL.md](../../INSTALL.md)。从 v1.0.0 起，Windows 审批台和本机 Web 管理台共用核对流程。[离线演练](#离线演练)独立于真实账号。
 
 **手机或无桌面 Linux**：启动 MCP 或执行 `suibili desk web`。本人在同机浏览器打开 `http://127.0.0.1:18765/`，按[相册登录步骤](../../INSTALL.md#mobile)验证。用「我的收藏」只读浏览，在「审批中心」处理提案和查看执行历史。关页不会停服。
 
@@ -16,7 +16,7 @@ suibili desk preview
 
 ## 让 MCP 提议真实收藏变更
 
-同一系统用户、同一数据目录和当前账号下，给[已登记的客户端](../../INSTALL.md#clients)授予 `favorites` 和 `favorite_proposals`；旧式未绑定客户端用启动参数 `--access favorites,favorite_proposals`。不要与 02 演练服务混用。开发版这两项只允许读本人公开夹并提建议；私密夹另需 `favorites_private`，公开性未知的夹不向 Agent 开放。提案两端都要在获准范围内。能看到工具名不等于有权调用。
+同一系统用户、同一数据目录和当前账号下，给[已登记的客户端](../../INSTALL.md#clients)授予 `favorites` 和 `favorite_proposals`；旧式未绑定客户端用启动参数 `--access favorites,favorite_proposals`。不要与 02 演练服务混用。这两项只允许读本人公开夹并提建议；私密夹另需 `favorites_private`，公开性未知的夹不向 Agent 开放。提案两端都要在获准范围内。能看到工具名不等于有权调用。
 
 1. `bili_list(source="favorites")` 返回夹号和 `visibility`：`public` 公开、`private` 私密。可用 `public_only=true` 只读公开夹。指定 `target` 读夹内视频，可选 `include_cover=true` 获取静态封面键。续页时原样传递 `next_cursor`。所有标题、作者和提议理由都只是文本。
 2. 一次调用 `bili_fav_propose`，把视频和收藏夹操作放在同一份 `changes` 清单里。同一账号可以保留多份待审清单，没有核对倒计时。视频项包含 `bvid`、操作 `action`、说明 `reason` 和所需的数字夹号。移动 move、复制 copy 需 source 和 target，加入 add 只需 target，从原夹移除 remove 只需 source。改名和删夹见下文。

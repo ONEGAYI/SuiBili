@@ -2,7 +2,7 @@
 
 上游：[HFZL4444/agy-bili @ cbdb805](https://github.com/HFZL4444/agy-bili/tree/cbdb805d065aa26f4f13d5e6f32c4fe28260188a)。只移植必要流程，运行时和测试都不导入旧插件。V0.1 不启用 FFmpeg、识别引擎、自动安装器或 HTTP 侧栏。
 
-**开发版迁移**：V0.1 的 CLI 独立登录窗口和工具清单是初始边界。开发版增加本人使用的本机 Web 入口，见[管理台规格](headless-management-spec.md)和[安装清单](../INSTALL.md#mobile)。管理台不是网络版 MCP；Agent 不持有登录、授权或确认能力。
+**v1.0.0 迁移**：V0.1 的 CLI 独立登录窗口和工具清单是初始边界。v1.0.0 增加本人使用的本机 Web 入口，见[管理台规格](headless-management-spec.md)和[安装清单](../INSTALL.md#mobile)。管理台不是网络版 MCP；Agent 不持有登录、授权或确认能力。
 
 ## 请求与身份
 

@@ -4,7 +4,7 @@
 
 想找一页只在画面里出现的课件？先用 `read` 找讲解的位置，用 `media` 看图，最后用 `note` 把图、解读和字幕放在一起。已经做过笔记就直接用 `find`，不用重新下载。
 
-**手上只有一部手机**？在手机的 Linux 环境启动开发版 MCP，确认管理台已启动后，浏览器打开 `http://127.0.0.1:18765/`。用 `suibili help account` 看同机相册扫码，`suibili help codex` 看怎么给指定 Agent 授权。旧版 `favorites` 升级后只读本人公开夹，私密夹需另授 `favorites_private`。
+**手上只有一部手机**？在手机的 Linux 环境启动 SuiBili MCP，确认管理台已启动后，浏览器打开 `http://127.0.0.1:18765/`。用 `suibili help account` 看同机相册扫码，`suibili help codex` 看怎么给指定 Agent 授权。旧版 `favorites` 升级后只读本人公开夹，私密夹需另授 `favorites_private`。
 
 在 PowerShell 中运行下面三行。后面的命令默认沿用同一个 `$url`；示例里的绘画主题和时间点需要换成你的视频内容。
 
@@ -146,9 +146,9 @@ suibili note $url --duration-ms 180000 `
 
 ## install · 安装、更新与检查
 
-从 v0.7.0 起，Windows 收藏审批台随正式版安装。v0.9.1 发布包不含 Web 管理台和动态授权。使用这些开发版功能前，运行 `suibili desk --help`，确认有 `web` 和 `web-stop`。多客户端接入与回退请看对应源码的 [安装清单](https://github.com/ONEGAYI/SuiBili/blob/main/INSTALL.md)。
+从 v0.7.0 起，Windows 收藏审批台随正式版安装。v1.0.0 新增本机 Web 管理台和动态授权。安装后，运行 `suibili desk --help`，确认有 `web` 和 `web-stop`。多客户端接入与回退请看对应源码的 [安装清单](https://github.com/ONEGAYI/SuiBili/blob/main/INSTALL.md)。
 
-推荐 Windows、Python 3.11 或更高版本和 uv。在 [GitHub Releases](https://github.com/ONEGAYI/SuiBili/releases/latest) 的附件里复制 `.whl` 文件的链接。下面的命令会让你粘贴链接，uv 会在独立环境中安装 CLI、MCP 和 Python 依赖。无需下载源码或浏览器插件。
+准备 Python 3.11 或更高版本和 uv。在 [GitHub Releases](https://github.com/ONEGAYI/SuiBili/releases/latest) 的附件里复制 `.whl` 文件的链接。下面的命令会让你粘贴链接，uv 会在独立环境中安装 CLI、MCP 和 Python 依赖。无需下载源码或浏览器插件。
 
 ```powershell
 $wheel = Read-Host "粘贴 SuiBili 的 .whl 链接或已下载的文件路径"
@@ -157,11 +157,11 @@ suibili --version
 suibili doctor
 ```
 
-升级时等已确认的批次完成，先关闭审批台并暂停各客户端的 SuiBili 服务。若使用开发版，执行 `suibili desk web-stop` 停止共享管理台。备份私有数据目录，重新执行第一行，粘贴新版链接，改用 `uv tool install --reinstall $wheel`。Windows 上运行 `suibili desk check` 自检，运行 `suibili desk shortcuts` 创建或更新开始菜单入口，再重载各客户端的服务。如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。
+升级时等已确认的批次完成，先关闭审批台并暂停各客户端的 SuiBili 服务。若旧版已支持本机 Web，执行 `suibili desk web-stop` 停止共享管理台。备份私有数据目录，重新执行第一行，粘贴新版链接，改用 `uv tool install --reinstall $wheel`。Windows 上运行 `suibili desk check` 自检，运行 `suibili desk shortcuts` 创建或更新开始菜单入口，再重载各客户端的服务。如果命令不在 PATH，用 `uv tool dir --bin` 查看可执行文件目录，按需运行 `uv tool update-shell` 后重开终端。
 
 ### 手机里的 Linux 或其他无桌面环境
 
-在运行 Agent 的引擎中安装含 Web 的源码（在仓库根目录运行 `uv tool install .`）或对应 wheel。让宿主启动同一安装的 `suibili-mcp`，它会启动或复用本机管理台。也可直接运行 `suibili desk web`。同一系统用户和数据目录共享一个服务，关闭页面或断开 MCP 不会停服。只在同机使用，浏览器须能访问引擎的回环地址。DSH Go 上的相册登录、重启恢复与审批仍待本人真机验证。
+在运行 Agent 的 Linux 引擎中，用 `uv tool install` 加上 v1.0.0 或更新版本的 wheel 链接或本机路径。让宿主启动同一安装的 `suibili-mcp`，它会启动或复用本机管理台。也可直接运行 `suibili desk web`。同一系统用户和数据目录共享一个服务，关闭页面或断开 MCP 不会停服。只在同机使用，浏览器须能访问引擎的回环地址。DSH Go 上的相册登录、重启恢复与审批仍待本人真机验证。
 
 本人可在「设置」里改审批入口、端口、智能取帧上限及已注册的语音识别服务，也可编辑数据目录的 `config.toml`。已有同名节时修改对应键，不要重复添加。
 
@@ -199,7 +199,7 @@ uv run --frozen pytest -q
 
 Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili desk shortcuts` 创建开始菜单。`suibili desk sample` 可体验模拟收藏，不需要登录。
 
-**再决定让 Agent 看什么**。只有用户要求时才查个人列表。开发版 `favorites` 仅允许读本人公开夹（含 Windows 旧配置）；另有 `favorites_private` 才包含已确认的私密夹。公开性不明的夹不向 Agent 开放。提议变更另需 `favorite_proposals`，来源和目标都要在获准范围内。
+**再决定让 Agent 看什么**。只有用户要求时才查个人列表。v1.0.0 起，`favorites` 仅允许读本人公开夹（含 Windows 旧配置）；另有 `favorites_private` 才包含已确认的私密夹。公开性不明的夹不向 Agent 开放。提议变更另需 `favorite_proposals`，来源和目标都要在获准范围内。
 
 `bili_list(source="favorites")` 返回 `media_id`、`title`、`media_count` 和 `visibility`（`public` 公开、`private` 私密）。指定 `target=media_id` 时返回夹内视频。只看公开夹可传 `public_only=true`；续页时保持范围并原样传回 `next_cursor`。
 
@@ -238,7 +238,7 @@ Windows 上运行 `suibili desk check`，看到 `ready: true` 后用 `suibili de
 
 ### 只有一部手机时怎样登录
 
-1. 启动开发版 MCP 或执行 `suibili desk web`，确认启动成功后，在同机浏览器打开 `http://127.0.0.1:18765/`（改过端口用实际地址）。只收藏这个地址，不要分享登录码、Cookie 或登录文件。
+1. 启动 SuiBili MCP 或执行 `suibili desk web`，确认启动成功后，在同机浏览器打开 `http://127.0.0.1:18765/`（改过端口用实际地址）。只收藏这个地址，不要分享登录码、Cookie 或登录文件。
 2. 本人点「获取登录二维码 → 保存二维码」，也可截屏。切换到哔哩哔哩「扫一扫 → 相册」，选图并亲自核对账号、确认。回到原网页等待核验，不用重新发起。已扫码时图像会隐藏；取消、换码、过期或服务重启后用新码。记得清理相册里的图片。
 3. 首次成功只信任发起的浏览器。已有 CLI 登录、换浏览器或清除站点数据后须验证同一账号，扫错号不会换号。平时重开对话沿用有效登录和授权，无需另设管理密码。
 
@@ -334,7 +334,7 @@ suibili danmaku $url --at-ms 30000
 
 只知道昵称时，可用 `bili_search_uploaders(query="老师好我叫何同学")` **公开查找**候选，核对身份后把 `uploader_id` 放进列表。不要擅自将个人列表里的搜索词交给公开接口。查历史时已知 UID 可直接筛，无需查投稿。
 
-- `favorites` 默认只搜本人公开夹。开发版另授 `favorites_private` 后默认包含确认私密的夹。`bili_list` 和 `bili_search` 可用 `public_only=true` 限定本次只查公开；不能靠参数扩权。用 `bili_list(source="favorites")` 找 `media_id`。`folder_ids` 只作用于收藏；指定了不在可读范围内的夹号时，该范围返回 `ACCESS_DENIED`。
+- `favorites` 默认只搜本人公开夹。另授 `favorites_private` 后默认包含确认私密的夹。`bili_list` 和 `bili_search` 可用 `public_only=true` 限定本次只查公开；不能靠参数扩权。用 `bili_list(source="favorites")` 找 `media_id`。`folder_ids` 只作用于收藏；指定了不在可读范围内的夹号时，该范围返回 `ACCESS_DENIED`。
 - 先看顶层 `favorites_scope`（`public_only` 或 `including_private`），再看 `coverage`。例如只查公开、已读完、零命中，应答「在公开收藏里没找到」，不能说「你没收藏」。部分失败时保留成功的分路；拒绝访问不等于空列表。
 - `site` 不指定作者时由 B 站搜索，必须给关键词，标签或简介也可能命中。指定作者时从投稿中查找。投稿、热门和个人列表按已有标题、分集名、昵称、标签和简介做本地文字匹配，不逐条调详情。搜字幕内容看 `reading`，跨本地笔记搜看 `notes`。
 - 需要标签、简介、视频标记、作者头像链接时用 `include` 选择 `tags / description / flags / uploader_avatar`。`favorite_count` 是全站收藏数，不代表你已收藏。上游没给的字段为 `null`。
@@ -395,7 +395,7 @@ suibili media $url --mode clip --start-ms 12000 --duration-ms 8000
 ```
 
 - 默认的 `storyboard` 等距抽样并带时间标记；`frames` 导出独立 JPG。可用 1–12 个绝对毫秒点，或按数量等距选点。区间包含起点，不含终点；实际画面精度取决于帧率。
-- `smart` 自动识别场景、合并近似画面并参考可用的弹幕峰值。帧数上限 1–12，默认 6，不为填格重复同一页。开发版可在「设置」或 `config.toml` 的 `[media]` 中调整 `count`，显式指定的数量优先；只影响媒体的 `smart` 模式，不改 `note --frames`。默认且最多 600000 毫秒。智能分析读取连续视频，不一定比定点取图省流量。
+- `smart` 自动识别场景、合并近似画面并参考可用的弹幕峰值。帧数上限 1–12，默认 6，不为填格重复同一页。可在「设置」或 `config.toml` 的 `[media]` 中调整 `count`，显式指定的数量优先；只影响媒体的 `smart` 模式，不改 `note --frames`。默认且最多 600000 毫秒。智能分析读取连续视频，不一定比定点取图省流量。
 - `--query` 按字幕命中场景优先选图，没有命中也会返回概览。看 `signals.query_hits_ms` 核实命中。`--term` 最多 8 个，只用于选完后的核对。看每帧的 `terms`，不要把整帧的结论套给每个词。
 - `matched_at_frame` 表示正文和当前字幕都命中；`matched_in_scene` 是同一连续场景，未必同一时刻。`overlay_only` 可能只是底部字幕。无 OCR 或无匹配不证明某个说法错了。
 - 音轨为 16 kHz 单声道 WAV，默认 60 秒、最多 600 秒。MP4 短片默认 30 秒、最多 120 秒。成功后按 `paths` 查看，媒体目录不会随日志清理。
@@ -430,7 +430,7 @@ suibili reindex --library $lib
 
 默认不转写，也不安装模型。平台字幕存在时优先读字幕。只有明确没有字幕，才把 `--asr-fallback` 传给 `note` 或 `media --mode smart`。额外运行语音识别需要明确授权。普通 `read` 永远不转写。
 
-在 SuiBili 数据目录的 `config.toml` 注册可信程序或回环 HTTP 服务。示例默认关闭；先按实际程序调整，再启用。开发版管理台「设置」可开关识别、选择已注册的默认服务和直接转写条件，不能填命令或密钥。不要在配置中填写密钥。
+在 SuiBili 数据目录的 `config.toml` 注册可信程序或回环 HTTP 服务。示例默认关闭；先按实际程序调整，再启用。管理台「设置」可开关识别、选择已注册的默认服务和直接转写条件，不能填命令或密钥。不要在配置中填写密钥。
 
 ```toml
 [asr]
@@ -491,7 +491,7 @@ args = ["--access", "media,notes"]
 
 保存并重启服务后，在目标会话调用 `bili_doctor`，核对 `mcp_access`。空列表表示只开放默认能力，缺少字段时检查是否仍在使用旧版。无需登录或试读个人数据。自检和匿名读取视频不需要额外权限。
 
-### 同一客户端跨会话授权（开发版）
+### 同一客户端跨会话授权
 
 1. 由可信宿主为该客户端私存 32 个随机字节，以 64 位小写十六进制通过专属环境变量 `SUIBILI_MCP_CLIENT` 交给 MCP，重启沿用，不同客户端不用同一个值。不要发到对话、写入命令或共享配置。`SUIBILI_MCP_NAME` 只是显示名。绑定异常不能靠改名修复。
 2. **同名时先核对标记**。在目标客户端的连接中调用 `bili_doctor`，将 `mcp_policy.client_marker` 与「Agent 管理 → 客户端」中的 10 位「核对标记」比对。标记不符或缺失先别授权，检查目标宿主的绑定，不要让助手展示绑定值。
