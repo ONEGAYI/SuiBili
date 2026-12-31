@@ -65,7 +65,14 @@ def validate_plan(items):
 _RETENTION = 30 * 86400
 _ACTIVE = {"pending", "running"}
 PREFLIGHT_RETRY = frozenset(
-    {"RATE_LIMITED", "BAD_RESPONSE", "NETWORK_TIMEOUT", "NETWORK_ERROR", "HTTP_ERROR"}
+    {
+        "RATE_LIMITED",
+        "BAD_RESPONSE",
+        "NETWORK_TIMEOUT",
+        "NETWORK_ERROR",
+        "HTTP_ERROR",
+        "SESSION_EXPIRED",
+    }
 )
 
 

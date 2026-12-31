@@ -72,6 +72,9 @@ class Catalog:
     async def cookies(self, refresh=False):
         return {"SESSDATA": "test"}
 
+    def expire_if_current(self, ticket):
+        pytest.fail("unexpected expiry")
+
     async def note_space(self, **kwargs):
         return SPACE
 

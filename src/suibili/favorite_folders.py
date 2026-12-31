@@ -107,10 +107,14 @@ async def parallel(keys, read, check, *, width=6):
         group = keys[start : start + width]
         values = await asyncio.gather(*(read(k) for k in group), return_exceptions=True)
         check()
+        # A concurrent throttle also stops this wave, but must not mask a
+        # confirmed rejection that the account lease needs to persist.
+        for value in values:
+            if isinstance(value, SuiError) and value.code == "SESSION_EXPIRED":
+                raise value
         for value in values:
             if isinstance(value, SuiError) and value.code in {
                 "RATE_LIMITED",
-                "SESSION_EXPIRED",
                 "LOGIN_REQUIRED",
                 "ACCESS_DENIED",
             }:
