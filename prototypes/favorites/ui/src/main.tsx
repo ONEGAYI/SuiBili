@@ -8,6 +8,7 @@ import { Library } from './Library'
 import { Approval } from './Approval'
 import { initial, type Active, type Apply, type Edit, type Snapshot } from './model'
 import './style.css'
+import { Management } from './management/Management'
 
 function Session({data,apply}:{data:Active; apply:Apply}) {
   const [history,setHistory] = useState<Edit[][]>(()=>[data.plan.changes.map(initial)])
@@ -75,5 +76,6 @@ function start() {
   const api=window.pywebview.api
   root.render('favorites' in api ? <Library/> : 'proposal' in api ? <Approval/> : <App/>)
 }
-if (window.pywebview?.api && Object.keys(window.pywebview.api).length) start()
+if (document.documentElement.dataset.suibili==='web') root.render(<Management/>)
+else if (window.pywebview?.api && Object.keys(window.pywebview.api).length) start()
 else window.addEventListener('pywebviewready',start,{once:true})

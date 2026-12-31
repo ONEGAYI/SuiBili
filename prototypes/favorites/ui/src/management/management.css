@@ -1,0 +1,294 @@
+.management {
+  --text:#172d39; --soft:#536a78; --edge:#dde7eb; --sea:#007965; --pale:#e1f5ef;
+  --warn:#914515; --radius:15px; --gutter:clamp(16px,2vw,24px);
+  color:var(--text);background:#f5f8fa;min-height:100dvh;font:400 15px/1.55 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere;user-select:text;-webkit-tap-highlight-color:transparent;
+}
+.management h1 {display:block;line-height:1.35;font-size:27px;white-space:normal}
+.management h2,.management h3 {display:flex;gap:8px;align-items:center;font-weight:650;line-height:1.45;min-width:0}
+.management h2 {font-size:18px}
+.management h3,.management strong {font-size:15px;font-weight:600}
+.management h2 small {font-weight:500}
+.management h2 svg,.management h3 svg {color:var(--sea);flex:none}
+.management p,.management small {font-size:14px;color:var(--soft)}
+.management p svg,.management small svg {display:inline-block;vertical-align:-.17em}
+.management small {display:block;line-height:1.55;font-size:13px}
+.management small+small,.m-grow>small,.m-grow>p {margin-top:4px}
+.management input,.management select {accent-color:var(--sea)}
+.management input:focus-visible,.management select:focus-visible,.management a:focus-visible {
+  outline:2px solid #19a48e;outline-offset:3px
+}
+.management button,.management a {min-height:44px;cursor:pointer;gap:7px;line-height:1.45;user-select:none}
+.management button:disabled,.management input:disabled,.management select:disabled {cursor:default;opacity:.62}
+.management button:focus-visible,.management a:focus-visible {outline-offset:-3px}
+.management .m-primary,.management .m-ghost,.management .m-destructive {
+  display:inline-flex;align-items:center;justify-content:center;border-radius:10px;padding:8px 16px;font-size:14px;font-weight:600
+}
+.management .m-primary {background:var(--sea);color:white}
+.management .m-primary:enabled:hover,.management a.m-primary:hover {background:#005e51}
+.management .m-primary:disabled {color:#536a78;background:#e0e9ed}
+.management .m-ghost {border:1px solid #d1dfe4;background:white;color:var(--text)}
+.management .m-ghost:enabled:hover,.management .m-icon:hover {background:#f0f5f7}
+.management .m-destructive {background:#bb392e;color:white}
+.management .m-destructive:enabled:hover {background:#9d2d26}
+.management .m-link {font-size:14px;color:var(--sea);font-weight:600;gap:3px}
+.management .m-link:enabled:hover {text-decoration:underline}
+.management .m-icon {width:44px;flex:none;border-radius:12px;color:var(--soft)}
+.management .m-red {color:#b03c32}
+.management .m-id {font-family:Consolas,"SFMono-Regular",monospace;user-select:all}
+.management .m-number {display:flex;gap:6px;flex-wrap:wrap}
+.m-line,.m-buttons,.m-save,.m-item,.m-tools,.m-person,.m-section.m-line,.m-heading {
+  display:flex;align-items:center;gap:12px
+}
+.m-line,.m-tools {justify-content:space-between}
+.m-grow {flex:1;min-width:0}
+.m-buttons,.m-save {justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.m-buttons {margin-top:16px}
+.m-positive,.management .m-positive {color:#006c59}
+.m-status,.m-scopes .m-positive {font-weight:600;color:var(--soft);font-size:13px;background:#f0f4f7;
+  border-radius:7px;padding:4px 8px;flex:none}
+.m-status.m-positive,.m-scopes .m-positive {background:var(--pale)}
+.m-status.m-attention {color:var(--warn);background:#fff0d8}
+.m-tile {display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:12px;background:var(--pale);color:var(--sea)}
+.m-next {display:flex;align-items:center;gap:6px;font-size:14px;color:var(--sea);font-weight:600}
+.m-blank,.m-check {display:flex;flex-direction:column;align-items:center;gap:12px;padding:38px 12px;color:var(--soft);
+  font-size:14px;text-align:center}
+.m-blank svg {color:#87a2ae}
+.management .m-issue[role=alert] {position:static;transform:none;background:#fff3e9;color:#873c1d;z-index:auto;
+  padding:12px 14px;line-height:1.6;gap:9px;border-radius:10px;text-align:left}
+.m-issue .m-link {margin-left:auto}
+@keyframes m-spin {to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:no-preference){.m-spin {animation:m-spin 1.3s linear infinite}}
+
+/* The same two navigation groups form a left rail or a mobile app bar and tab bar. */
+.m-shell {display:grid;grid-template-columns:clamp(206px,18vw,252px) minmax(0,1fr)}
+.m-bar {position:sticky;top:0;display:flex;flex-direction:column;gap:24px;padding:30px 18px 0;
+  height:100dvh;background:white;border-right:1px solid var(--edge);overflow:auto;z-index:2}
+.m-bar .brand {margin:0 12px 14px}
+.m-bar nav {display:flex;flex-direction:column;gap:6px}
+.m-bar nav button {position:relative;justify-content:flex-start;gap:14px;color:#4a6272;border-radius:11px;
+  min-height:48px;text-align:left;padding:8px 14px;font-weight:500}
+.m-bar button small {margin-left:auto;font-size:12px;background:#e5ebf0;color:#4b6270;
+  border-radius:12px;min-width:21px;line-height:21px;text-align:center;padding:0 5px}
+.m-bar nav button:hover {background:#f4f7f9}
+.m-bar nav button[aria-current] {color:var(--sea);background:var(--pale);font-weight:650}
+.m-bar button[aria-current] small {background:#fff;color:var(--sea)}
+.m-bar svg {stroke-width:1.8}
+.m-personal {margin-top:auto}
+.m-local {border-top:1px solid var(--edge);padding:21px 12px;display:flex;align-items:center;gap:9px;
+  font-size:14px;color:var(--soft)}
+.m-local svg {color:var(--sea)}
+.management .m-page {display:flex;align-items:stretch;flex-direction:column;gap:18px;height:auto;overflow:visible;
+  padding:26px clamp(22px,4vw,64px) 60px;width:min(1170px,100%);min-width:0;margin:0 auto}
+.m-heading {min-height:44px;gap:14px;margin-bottom:6px}
+.m-heading .m-icon {background:white;border:1px solid var(--edge)}
+.m-live {display:inline-flex;gap:8px;align-items:center;color:var(--soft);font-size:13px;flex-shrink:0}
+.m-live i {background:#149777;width:7px;height:7px;border-radius:50%;box-shadow:0 0 0 4px #ddf4ec}
+.management .m-identity {justify-content:flex-start;color:var(--soft);font-size:14px;
+  align-self:flex-start;margin-top:-26px;margin-bottom:-12px}
+.management .m-identity:hover {color:var(--sea)}
+.m-totals,.m-overview {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.m-totals button {display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto;gap:6px;position:relative;
+  background:linear-gradient(112deg,#007866,#0c917c);color:white;border-radius:var(--radius);
+  justify-items:start;padding:20px var(--gutter);overflow:hidden;isolation:isolate}
+.m-totals button:nth-child(2) {background:linear-gradient(112deg,#e1edfa,#e5edf9);color:#294f78}
+.m-totals button::after {content:"";position:absolute;right:5%;top:32%;width:126px;height:126px;z-index:-1;transform:rotate(32deg);
+  border:20px solid currentColor;border-radius:34px;outline:2px solid currentColor;outline-offset:16px;opacity:.075}
+.m-totals button:enabled:hover {box-shadow:0 4px 13px #213e521c}
+.m-totals span {display:flex;align-items:center;gap:9px;font-size:15px;font-weight:600}
+.m-totals strong {grid-row:2;font-size:36px;line-height:1.1;letter-spacing:-.6px}
+.m-overview {grid-template-columns:minmax(0,1.4fr) minmax(300px,1fr);align-items:start}
+.m-overview .m-board {min-width:0}
+.m-overview .m-section {padding-block:8px}
+.m-overview .m-board:nth-child(2) .m-tile {color:#3e659b;background:#e9f1fa}
+.m-board,.m-folders button {background:white;border:1px solid var(--edge);border-radius:var(--radius);min-width:0}
+.m-board>.m-issue {margin:12px}
+.m-section,.m-person,.m-request {padding:18px var(--gutter)}
+.m-section p {margin-top:6px}
+.management .m-item {width:100%;padding:17px var(--gutter);gap:14px;text-align:left;justify-content:flex-start;min-width:0}
+.m-item svg {flex:none}
+.m-board>.m-item:not(:first-child),.m-board>.m-request:not(:first-child),.m-board>.m-record:not(:first-child),
+.m-person+.m-section,.m-scopes .m-item {border-top:1px solid var(--edge)}
+.m-board>button:first-child {border-top-left-radius:var(--radius);border-top-right-radius:var(--radius)}
+.m-board>button:last-child {border-bottom-left-radius:var(--radius);border-bottom-right-radius:var(--radius)}
+.m-board button.m-item:hover,.m-record:hover:not(:has(.m-receipt)) {background:#f6fbfa}
+.m-snippet {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:14px;color:var(--soft);margin:3px 0}
+.m-record:first-child {border-top-left-radius:inherit;border-top-right-radius:inherit}
+.m-record:last-child {border-bottom-left-radius:inherit;border-bottom-right-radius:inherit}
+.m-record>.m-item {padding-bottom:5px}
+.m-record>.m-number {padding:0 var(--gutter) 16px calc(var(--gutter) + 56px)}
+.m-receipt {padding:0 var(--gutter) 5px}
+.m-receipt>p,.m-recheck {margin-bottom:14px}
+.m-step {padding:14px 0;border-top:1px dashed #d3dfe6;display:grid;gap:6px}
+.m-recheck {padding:14px;background:#fff7ef;border-radius:12px}
+.m-recheck p {color:var(--warn);margin-bottom:10px}
+.m-recheck small {margin-top:9px}
+.m-find,.m-tabs {display:flex;align-items:center;gap:4px;min-width:0}
+.m-tabs {background:#e8eef2;border-radius:12px;padding:3px}
+.m-tabs button {font-size:14px;border-radius:9px;padding:6px 15px;color:var(--soft);font-weight:500}
+.m-tabs span {font-size:13px}
+.m-tabs button[aria-pressed=true] {background:white;color:var(--sea);font-weight:650;box-shadow:0 1px 3px #0a294010}
+.m-find {gap:8px;width:min(380px,48%);background:white;padding:0 12px;border:1px solid #d5e1e8;border-radius:11px;color:#597181}
+.m-find input {flex:1;width:0;height:44px;font-size:14px;color:var(--text)}
+.m-find:focus-within {border-color:var(--sea);box-shadow:0 0 0 3px #00796512}
+.m-find input:focus-visible {outline:none}
+.m-find button {width:44px;margin-right:-12px}
+.m-info {display:flex;gap:10px;align-items:center}
+.m-info svg {color:var(--sea)}
+
+/* Dialogs stay within the visible viewport; long permission lists scroll between fixed controls. */
+.management dialog {width:min(460px,calc(100% - 28px));max-height:calc(100dvh - 32px);
+  padding:12px 22px 22px;margin:auto;background:white;color:var(--text);border-radius:18px;
+  box-shadow:0 20px 74px #10293835;overscroll-behavior:contain}
+.management dialog[open] {display:flex;flex-direction:column;gap:12px}
+.management dialog::backdrop {background:#0c22385c}
+.management:has(dialog[open]) {overscroll-behavior:contain}
+body:has(.management dialog[open]) {overflow:hidden}
+.management dialog .m-icon {margin-right:-11px}
+.m-confirm {color:#435b69;line-height:1.75;overflow:auto}
+.m-confirm p {margin-top:5px}
+.m-request p,.m-request>.m-number {margin-top:7px}
+.m-request .m-buttons,.management dialog .m-buttons {margin-top:8px}
+.m-scopes {overflow-y:auto;min-height:90px}
+.management .m-scopes .m-item {padding:13px 4px}
+.m-scopes small.m-positive {display:inline-block;font-weight:500;padding:1px 6px;margin:0 0 0 6px;font-size:12px}
+.management label.m-item {cursor:pointer}
+.management [role=switch] {flex:none;position:relative;appearance:none;width:42px;height:25px;
+  background:#aebdc5;border-radius:20px;cursor:pointer}
+.management [role=switch]::before {content:"";width:19px;height:19px;border-radius:50%;background:white;
+  box-shadow:0 1px 4px #17354840;position:absolute;left:3px;top:3px;transition:transform 110ms}
+.management [role=switch]:checked {background:var(--sea)}
+.management [role=switch]:checked::before {transform:translateX(17px)}
+.management .m-preferences {display:grid;gap:18px;align-items:start}
+.m-preferences fieldset {display:grid;gap:16px;min-width:0}
+.m-preferences .m-item {padding-block:12px}
+.m-preferences input[type=number],.m-preferences select {border:1px solid #cddde4;min-height:44px;
+  border-radius:10px;background:white;color:var(--text);font-size:15px;padding:7px 10px;width:175px;max-width:64%}
+.m-preferences input[type=number] {width:105px}
+.m-note {padding:5px var(--gutter) 17px}
+.m-diagnostic dl {display:grid;grid-template-columns:auto minmax(0,1fr);padding:0 var(--gutter) 20px;gap:12px 18px;font-size:14px}
+.m-diagnostic dt {color:var(--soft)}
+.m-diagnostic dd {text-align:right}
+.m-save>span {display:flex;align-items:center;gap:4px;color:var(--sea);font-size:14px;margin-right:auto}
+@media(min-width:1100px){.management .m-preferences {grid-template-columns:minmax(0,1fr) 312px}}
+.m-folders {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(258px,100%),1fr));gap:12px}
+.m-folders button {padding:16px;gap:13px;min-width:0;text-align:left}
+.m-folders button:enabled:hover {border-color:#a7d9cd;background:#fcfffe}
+.m-filter {display:flex;align-items:center;flex:none;cursor:pointer;font-size:14px;gap:8px;min-height:44px}
+.m-filter input {width:17px;height:17px}
+.m-film {content-visibility:auto;contain-intrinsic-size:auto 104px}
+.m-film strong {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.m-film small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-video-detail {display:grid;gap:9px;overflow:auto}
+.m-video-detail .m-cover {width:min(100%,320px);margin:0 auto 6px}
+.m-cover {display:grid;place-items:center;position:relative;width:126px;aspect-ratio:16/9;flex:none;
+  border-radius:9px;background:#ecf2f5;color:#859ba9;overflow:hidden}
+.m-cover img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.m-cover span {position:absolute;bottom:4px;right:4px;padding:1px 5px;border-radius:4px;background:#162c3ce3;color:white;font-size:12px}
+.m-more {display:flex;justify-content:center}
+
+/* Login */
+.m-welcome {display:grid;place-items:center;padding:20px;background:#f2f7f8}
+.m-gate {width:min(850px,100%);display:grid;grid-template-columns:1fr 1.08fr;border-radius:24px;overflow:hidden;
+  background:white;box-shadow:0 14px 55px #1e435411;border:1px solid #d8e6e8}
+.m-intro,.m-login {display:flex;flex-direction:column;padding:42px}
+.m-intro {justify-content:space-between;gap:24px;background:linear-gradient(140deg,#e4f7f0,#dbf0ef);min-height:470px}
+.m-art {width:min(100%,290px);align-self:center}
+.m-intro h2 {margin-bottom:8px;font-size:22px}
+.m-login {justify-content:center;gap:18px}
+.m-login>p {line-height:1.8;display:flex;align-items:center;gap:7px;font-size:15px}
+.m-login small {text-align:center;display:flex;justify-content:center;align-items:center;gap:6px}
+.m-login .m-primary {min-height:48px;font-size:15px}
+.m-login .m-line {gap:12px}
+.m-login .m-line .m-primary {flex:1}
+.m-login .m-login-mark {color:var(--sea);width:74px;height:74px;align-self:center;stroke-width:1.5}
+.m-qr {align-self:center;width:min(220px,65vw);height:auto;image-rendering:pixelated}
+.m-active .m-login {gap:14px}
+.m-active h1 {font-size:23px}
+@media(max-width:1030px){
+  .m-overview {grid-template-columns:1fr}
+  .m-tools {flex-wrap:wrap}
+  .m-find {width:100%;flex:1 0 min(275px,100%)}
+}
+@media(max-width:760px){
+  .management {--radius:13px;font-size:15px}
+  .m-shell {display:block}
+  .m-bar {flex-direction:row;align-items:center;gap:8px;z-index:2;overflow:visible;
+    padding:0 11px 0 16px;height:62px;border:0;border-bottom:1px solid var(--edge)}
+  .m-bar .brand {margin:0;font-size:21px;gap:6px}
+  .m-bar .brand svg {width:31px;height:31px}
+  .m-bar nav {flex-direction:row;gap:2px}
+  .m-bar nav button {justify-content:center;min-height:44px;padding:7px}
+  .m-bar .m-personal {margin:0 0 0 auto}
+  .m-personal span,.m-local {display:none}
+  .m-personal button {width:44px}
+  .m-personal button svg {width:22px;height:22px}
+  .m-nav {position:fixed;left:0;right:0;bottom:0;background:white;border-top:1px solid var(--edge);
+    padding:4px 6px calc(4px + env(safe-area-inset-bottom))}
+  .m-bar .m-nav button {flex:1;flex-direction:column;gap:3px;font-size:12px;border-radius:10px;padding:8px 2px;min-height:58px}
+  .m-bar .m-nav button small {position:absolute;left:calc(50% + 7px);top:2px;height:18px;line-height:16px;min-width:18px;
+    border:1px solid white;font-size:11px;padding:0 4px;color:white;background:var(--sea)}
+  .m-bar .m-nav button[aria-current] {background:#ecf8f4}
+  .management .m-page {width:100%;gap:14px;padding:16px 16px calc(90px + env(safe-area-inset-bottom))}
+  .management h1 {font-size:23px}
+  .management h2 {font-size:17px}
+  .m-heading {margin:0;gap:13px;min-height:35px}
+  .management .m-identity {margin-top:-20px}
+  .m-heading .m-icon {background:transparent;border:none;margin-right:-9px}
+  .m-totals,.m-overview {gap:12px}
+  .m-totals button {padding:15px;gap:9px}
+  .m-totals strong {font-size:31px}
+  .m-totals button::after {width:72px;height:72px;border-radius:19px;border-width:12px;right:0;top:40%}
+  .m-totals span {font-size:14px;gap:6px}
+  .m-totals svg {width:17px}
+  .management .m-item,.m-person {gap:10px;padding:14px}
+  .m-section,.m-request {padding:15px}
+  .m-overview .m-section {padding-block:6px}
+  .m-record .m-tile {display:none}
+  .m-record>.m-number {padding:0 14px 15px}
+  .m-record>.m-item {padding-bottom:6px}
+  .m-overview .m-record+.m-record+.m-record {display:none}
+  .m-overview .m-record:not(:has(.m-receipt))>.m-number {display:none}
+  .m-overview .m-record:not(:has(.m-receipt))>.m-item {padding-bottom:14px}
+  .m-next {gap:2px}
+  .m-person .m-tile {display:none}
+  .m-tabs {width:100%}
+  .m-tabs button {flex:1;padding-inline:5px}
+  .m-tools {gap:11px}
+  .m-find input,.m-preferences input[type=number],.m-preferences select {font-size:16px}
+  .m-find input::placeholder {font-size:14px}
+  .m-preferences input[type=number],.m-preferences select {padding-inline:7px}
+  .m-preferences select {width:164px}
+  .m-cover {width:95px}
+  .m-film {align-items:flex-start}
+  .management .m-ghost,.management .m-primary,.management .m-destructive {padding-inline:12px}
+  .management dialog {padding-inline:17px}
+  .m-welcome {padding:16px}
+  .m-gate {grid-template-columns:1fr;width:min(420px,100%);border-radius:20px}
+  .m-intro {padding:19px 24px 16px;min-height:0;gap:10px}
+  .m-art {max-width:185px}
+  .m-intro>div:not(.brand),.m-active .m-art {display:none}
+  .m-login {gap:15px;padding:25px}
+  .m-active .m-login {padding:21px;gap:12px}
+  .m-qr {width:min(210px,65vw)}
+}
+@media(max-width:390px){
+  .m-welcome {padding:12px}
+  .m-login,.m-active .m-login {padding:18px}
+  .m-totals button {padding:13px}
+  .m-totals button>.lucide {width:15px}
+  .m-totals {gap:10px}
+  .m-heading {gap:9px}
+  .m-item .m-tile {width:32px;height:32px}
+  .m-issue[role=alert] {flex-wrap:wrap}
+}
+@media(max-width:350px){
+  .m-totals button>.lucide,.m-item>.m-tile {display:none}
+  .m-item {flex-wrap:wrap}
+  .m-preferences select {font-size:14px;width:148px}
+}
+@media(max-height:520px){
+  .m-bar {position:static}
+  .m-art {display:none}
+  .m-intro {min-height:0}
+}
