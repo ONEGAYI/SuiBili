@@ -93,9 +93,26 @@ def test_native_review_does_not_inherit_host_binding(tmp_path, monkeypatch):
     (tmp_path / "config.toml").write_text('[review]\nmode="desktop"\n', "utf8")
     monkeypatch.setenv("SUIBILI_MCP_CLIENT", "test-binding")
     monkeypatch.setenv("SUIBILI_MCP_ACCESS", "media")
-    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True, "interactive": True})
     env = {}
     monkeypatch.setattr(desktop.subprocess, "Popen", lambda args, **kw: env.update(kw["env"]))
     assert desktop.request_review("b" * 32, tmp_path) == "requested"
     assert env["SUIBILI_HOME"] == str(tmp_path)
     assert not any(k.upper().startswith("SUIBILI_MCP_") for k in env)
+
+
+def test_noninteractive_window_station_never_receives_a_proposal(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from suibili import desktop
+    from suibili.web import host
+
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True, "interactive": False})
+    monkeypatch.setattr(host, "ensure_running", lambda: {"url": "http://127.0.0.1:18765/"})
+    calls = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda *a, **kw: calls.append(a))
+    assert desktop.request_review("a" * 32, tmp_path) == "web"
+    (tmp_path / "config.toml").write_text('[review]\nmode="desktop"\n', "utf8")
+    assert desktop.request_review("a" * 32, tmp_path) == "unavailable"
+    assert not calls

@@ -18,14 +18,13 @@ def request_review(plan_id: str, home: Path) -> str:
         return "unavailable"
     try:
         mode = review_config(home).mode
-        if mode == "web" or mode == "auto" and (
-            os.name != "nt" or os.environ.get("SSH_CONNECTION") or not probe()["ready"]
-        ):
+        native = probe() if mode == "desktop" or mode == "auto" and os.name == "nt" else None
+        if not native or not (native["ready"] and native["interactive"]):
+            if mode == "desktop":
+                return "unavailable"
             from ..web.host import ensure_running
 
             return "web" if ensure_running().get("url") else "unavailable"
-        if not probe()["ready"]:
-            return "unavailable"
         pythonw = Path(sys.executable).with_name("pythonw.exe")
         subprocess.Popen(
             [str(pythonw), "-I", "-m", "suibili.desktop.approval", plan_id],
@@ -71,6 +70,21 @@ def _webview2():
     return False
 
 
+def _interactive() -> bool:
+    if os.name != "nt" or os.environ.get("SSH_CONNECTION"):
+        return False
+    try:
+        import win32service as ws
+    except ImportError:
+        return False
+    try:
+        station = ws.GetProcessWindowStation()
+        flags = ws.GetUserObjectInformation(station, ws.UOI_FLAGS)
+        return bool(flags["Flags"] & ws.WSF_VISIBLE)
+    except (OSError, ws.error):
+        return False
+
+
 def probe():
     page = Path(__file__).with_name("index.html")
     html = page.read_text("utf8") if page.is_file() else ""
@@ -82,7 +96,12 @@ def probe():
         pywebview=find_spec("webview") is not None and find_spec("clr") is not None,
         webview2=_webview2(),
     )
-    return {**info, "ready": all(info.values()), "writes_enabled": False}
+    return {
+        **info,
+        "ready": all(info.values()),
+        "interactive": _interactive(),
+        "writes_enabled": False,
+    }
 
 
 def _shortcuts():

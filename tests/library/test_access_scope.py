@@ -372,7 +372,11 @@ async def test_doctor_reports_backend_and_smart_count_uses_the_saved_default(stu
     monkeypatch.setitem(sys.modules, "suibili.preferences", SimpleNamespace(smart_count=configured))
     monkeypatch.setattr(smart, "capture", AsyncMock(return_value={}))
     monkeypatch.setattr(pipeline, "capture", AsyncMock(return_value={}))
-    assert (await app.doctor())["session_store"] == "encrypted_file"
+    info = await app.doctor()
+    assert info["session_store"] == "encrypted_file"
+    assert info["media"]["count"] == 9
+    configured.assert_called_once_with(app.home())
+    configured.reset_mock()
     await app.media("av42", mode="smart", count=None)
     assert smart.capture.await_args.kwargs["count"] == 9
     await app.media("av42", mode="smart", count=4)

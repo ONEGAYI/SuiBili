@@ -65,7 +65,7 @@ async def test_doctor_describes_optional_tools_without_revealing_paths(isolated,
         "shutil.which", lambda key: "/private/bin/ffmpeg" if key == "ffmpeg" else None
     )
     result = await app.doctor()
-    assert result["media"] == {"ffmpeg": True, "yt_dlp": False}
+    assert result["media"] == {"ffmpeg": True, "yt_dlp": False, "count": 6}
     assert "/private" not in str(result)
 
 

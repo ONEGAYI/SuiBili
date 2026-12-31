@@ -468,7 +468,7 @@ async def test_auto_handoff_and_reopen_only_existing_pending(box, tmp_path, monk
     monkeypatch.setattr(mcp_access, "recheck", lambda: None, raising=False)
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
     monkeypatch.setattr(favorites, "_inbox", inbox)
-    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True, "interactive": True})
     monkeypatch.setattr(desktop.subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw)))
     with (
         mcp_access.override(frozenset({"favorites", "favorite_proposals"})),
@@ -517,7 +517,7 @@ async def test_window_failure_keeps_pending_id(box, tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_access, "recheck", lambda: None, raising=False)
     monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
     monkeypatch.setattr(favorites, "_inbox", inbox)
-    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True, "interactive": True})
     monkeypatch.setattr(desktop.subprocess, "Popen", failed)
     with (
         mcp_access.override(frozenset({"favorites", "favorite_proposals"})),

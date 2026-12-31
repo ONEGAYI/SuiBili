@@ -96,6 +96,8 @@ async def video(url: str, *, account: bool = False) -> Result:
 
 @public
 async def doctor() -> Result:
+    from .preferences import smart_count
+
     diagnostics.stage("asr_config")
     settings = _settings()
     result = {
@@ -104,7 +106,11 @@ async def doctor() -> Result:
         "session_store": storage.backend_name(home()),
         "asr": asr.describe(settings, show_names=_permitted("asr")),
         "asr_engines_installed_by_suibili": False,
-        "media": {"ffmpeg": bool(shutil.which("ffmpeg")), "yt_dlp": bool(shutil.which("yt-dlp"))},
+        "media": {
+            "ffmpeg": bool(shutil.which("ffmpeg")),
+            "yt_dlp": bool(shutil.which("yt-dlp")),
+            "count": smart_count(home()),
+        },
     }
     if diagnostics.is_mcp():
         result["mcp_access"] = mcp_access.effective()
