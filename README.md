@@ -247,6 +247,7 @@ args = ["--access", "favorites,asr"]
 | 了解选帧和互证判据 | [智能画面](docs/v04-contract.md) |
 | 手写批注、导入已有笔记、重建索引 | [图文笔记和中文检索](docs/v05-contract.md) |
 | 记录变更、预览发布说明、发布新版本 | [发布指南](docs/release.md) |
+| 了解无桌面环境下的登录、授权与审批设计 | [跨平台与本地 Web 管理台规格（规划中）](docs/headless-management-spec.md) |
 | 查开发约定 | [路线图](docs/roadmap.md) · [账号](docs/v01-contract.md) · [阅读](docs/v02-contract.md) · [媒体](docs/v03-contract.md) |
 
 SuiBili 基于 agy-bili 开发，采用 [MIT 许可](LICENSE)。[上游快照](reference/agy-bili/) 仅供参考，不是安装入口。
