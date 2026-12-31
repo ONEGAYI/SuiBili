@@ -450,3 +450,105 @@ async def test_linux_vault_parallel_browser_onboarding_allows_only_one_winner(
     assert (await restarted.dispatch("auth.status", {}, OTHER))["account_id"] == "456"
     assert Store(tmp_path).load().ticket == "winner"
     await restarted.close()
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_completed_scan_is_not_expired_just_because_owner_returns_late(
+    desk, monkeypatch, switch
+):
+    manager, request = desk
+    clock = Mock(return_value=1_000)
+    monkeypatch.setattr("suibili.web.identity.monotonic", clock)
+    if switch:
+        await run(manager, request)
+    request.side_effect = [start(), approved("on-time"), profile(456)]
+    attempt = await manager.dispatch("auth.start", {"switch": switch}, FIRST)
+    # The tab remained suspended until well after the QR deadline.
+    clock.return_value += 300
+    assert await manager.dispatch("auth.poll", attempt, OTHER) == {"status": "expired"}
+    # Starting another browser's challenge must not discard our completed result.
+    assert await run(manager, request, device=OTHER, mid=456) == {"status": "verified"}
+    assert await manager.dispatch("auth.poll", attempt, FIRST) == {"status": "verified"}
+    assert (await manager.dispatch("auth.status", {}, FIRST))["account_id"] == "456"
+
+
+@pytest.mark.parametrize("cause", ["revoke", "logout", "relogin", "replace", "restart"])
+async def test_completed_scan_receipt_matches_only_the_login_that_was_bound(desk, tmp_path, cause):
+    manager, request = desk
+    request.side_effect = [start(), approved(), profile()]
+    attempt = await manager.dispatch("auth.start", {}, FIRST)
+    assert await poll(manager, attempt) == {"status": "verified"}
+    if cause == "revoke":
+        own = (await manager.dispatch("auth.status", {}, FIRST))["devices"][0]
+        await manager.dispatch("auth.revoke", {"id": own["id"]}, FIRST)
+    elif cause == "logout":
+        await manager.dispatch("auth.logout", {"clear": False}, FIRST)
+    elif cause == "relogin":
+        cli = Session(tmp_path, AsyncMock())
+        cli.transport.request.side_effect = [start(), approved("another"), profile()]
+        await cli.login(lambda _: None)
+    elif cause == "replace":
+        request.side_effect = [start(), reply({"code": 86038})]
+        await manager.dispatch("auth.start", {}, FIRST)
+    else:
+        await manager.close()
+        manager = Identity(tmp_path, transport=AsyncMock())
+    assert await manager.dispatch("auth.poll", attempt, FIRST) == {"status": "expired"}
+    await manager.close()
+
+
+async def test_only_owner_clear_releases_account_for_fresh_onboarding(desk, tmp_path, monkeypatch):
+    manager, request = desk
+    clear = Mock()
+    monkeypatch.setattr(mcp_access, "clear_account", clear)
+    await run(manager, request)
+    original = await manager.authorize(FIRST)
+    generation = await manager.generation(FIRST)
+    with pytest.raises(SuiError, match="ACCESS_DENIED"):
+        await manager.dispatch(
+            "auth.logout", {"clear": True}, OTHER, expected_generation=generation
+        )
+    clear.assert_not_called()
+    await manager.dispatch("auth.logout", {"clear": False}, FIRST)
+    with pytest.raises(SuiError, match="LOGIN_REQUIRED"):
+        await manager.dispatch("auth.logout", {"clear": True}, FIRST)
+    with pytest.raises(SuiError, match="ACCESS_DENIED"):
+        await run(manager, request, device=OTHER, mid=456)
+    await run(manager, request)
+    await run(manager, request, device=OTHER)
+    await manager.dispatch(
+        "auth.logout", {"clear": True}, FIRST, expected_generation=await manager.generation(FIRST)
+    )
+    clear.assert_called_once_with(tmp_path, original)
+    await manager.close()
+
+    network = AsyncMock()
+    fresh = Identity(tmp_path, transport=network)
+    try:
+        for device in (FIRST, OTHER):
+            assert await fresh.dispatch("auth.status", {}, device) == UNBOUND
+        with pytest.raises(SuiError, match="ACCESS_DENIED"):
+            await fresh.dispatch("auth.start", {"switch": True}, FIRST)
+        # No old identity to switch: normal owner-verified login is sufficient.
+        assert await run(fresh, network.request, mid=456) == {"status": "verified"}
+        assert await fresh.authorize(FIRST) != original
+        with pytest.raises(SuiError, match="ACCESS_DENIED"):
+            await run(fresh, network.request, device=OTHER)
+        await run(fresh, network.request, switch=True)
+        assert await fresh.authorize(FIRST) == original  # Original note partition preserved.
+        assert await fresh.dispatch("auth.status", {}, OTHER) == UNBOUND
+        clear.assert_called_once_with(tmp_path, original)
+    finally:
+        await fresh.close()
+
+
+async def test_failed_clear_does_not_release_account(desk, monkeypatch):
+    manager, request = desk
+    await run(manager, request)
+    original = await manager.authorize(FIRST)
+    monkeypatch.setattr(mcp_access, "clear_account", Mock(side_effect=SuiError("STORE_ERROR")))
+    with pytest.raises(SuiError, match="STORE_ERROR"):
+        await manager.dispatch("auth.logout", {"clear": True}, FIRST)
+    with pytest.raises(SuiError, match="ACCESS_DENIED"):
+        await run(manager, request, device=OTHER, mid=456)
+    assert await manager.authorize(FIRST) == original

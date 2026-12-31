@@ -18,6 +18,8 @@ from suibili.auth.browsers import Browser, Trust, device_key
 from suibili.auth.storage import Credentials, Store
 from suibili.contracts import AuthTransport, SuiError
 
+_CAPACITY = 64
+
 
 def browser_generation(home: Path, device: str) -> str:
     """Non-secret freshness check, including device revocation and re-pairing."""
@@ -86,6 +88,9 @@ class Identity:
         self.session = Session(home, transport if transport is not None else app.Network())
         self.timeout = timeout
         self._attempts: dict[str, _Attempt] = {}
+        # Completed results outlive QR expiry, not service restart. Only the
+        # browser digest, local attempt ID and resulting generation are needed.
+        self._verified: dict[str, tuple[str, str]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._closed = False
 
@@ -137,11 +142,22 @@ class Identity:
             return {"ok": True}
         attempt = self._attempts.get(key)
         valid = attempt is not None and attempt.id == ident
+        receipt = self._verified.get(key)
         if action == "auth.cancel":
             if valid:
                 attempt.cancel()
+            if receipt and receipt[0] == ident:
+                del self._verified[key]
             return {"ok": True}
         if action == "auth.poll":
+            if receipt and receipt[0] == ident:
+                browser = self._browser(key)
+                try:
+                    browser.authorize(receipt[1])
+                except SuiError:
+                    del self._verified[key]
+                    return {"status": "expired"}
+                return {"status": "verified"}
             if not valid or monotonic() >= attempt.deadline:
                 return {"status": "expired"}
             return attempt.poll()
@@ -155,7 +171,7 @@ class Identity:
                 mcp_access.clear_account(self.home, space)
                 del browser.trust.accounts[space]
                 browser.trust.save(self.home)
-            self.store.clear_locked()
+            self.store.clear_locked(forget_account=clear)
         return {"ok": True}
 
     async def _start(self, key: str, switch: bool, expected: str | None) -> dict:
@@ -172,8 +188,9 @@ class Identity:
             if old_key == key or monotonic() >= old.deadline:
                 old.cancel()
                 del self._attempts[old_key]
-        if len(self._attempts) >= 64:
+        if len(self._attempts) >= _CAPACITY:
             raise SuiError("RATE_LIMITED")
+        self._verified.pop(key, None)
         attempt = _Attempt(key, stamp, switch, check_legacy, monotonic() + self.timeout)
         self._attempts[key] = attempt
         task = asyncio.create_task(self._run(attempt))
@@ -244,12 +261,17 @@ class Identity:
                 update = candidate
             with self.store.install(update):
                 current.trust.save(self.home)
-            attempt.status = "verified"
+            generation = Browser(key, update or state, current.trust).generation()
+            del self._attempts[key]
+            if len(self._verified) >= _CAPACITY:
+                del self._verified[next(iter(self._verified))]
+            self._verified[key] = (attempt.id, generation)
 
     async def close(self) -> None:
         self._closed = True
         for attempt in self._attempts.values():
             attempt.cancel()
         self._attempts.clear()
+        self._verified.clear()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
