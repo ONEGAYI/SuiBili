@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build && node bundle.mjs",
-    "test": "node --experimental-strip-types --test selection.test.ts"
+    "test": "node --experimental-strip-types --test \"*.test.ts\""
   },
   "dependencies": {
     "@radix-ui/react-dropdown-menu": "^2.1.15",

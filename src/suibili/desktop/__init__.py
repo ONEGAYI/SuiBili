@@ -10,10 +10,20 @@ from pathlib import Path
 
 
 def request_review(plan_id: str, home: Path) -> str:
-    """Hand a single pending ID to the installed GUI, without inheriting MCP pipes."""
+    """Select the owner UI, without passing any approval or authentication token."""
+    from ..contracts import SuiError
+    from ..preferences import review_config
+
     if not re.fullmatch(r"[0-9a-f]{32}", plan_id):
         return "unavailable"
     try:
+        mode = review_config(home).mode
+        if mode == "web" or mode == "auto" and (
+            os.name != "nt" or os.environ.get("SSH_CONNECTION") or not probe()["ready"]
+        ):
+            from ..web.host import ensure_running
+
+            return "web" if ensure_running().get("url") else "unavailable"
         if not probe()["ready"]:
             return "unavailable"
         pythonw = Path(sys.executable).with_name("pythonw.exe")
@@ -27,7 +37,7 @@ def request_review(plan_id: str, home: Path) -> str:
             close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
-    except (OSError, ValueError, ImportError):
+    except (OSError, ValueError, ImportError, SuiError):
         return "unavailable"
     return "requested"
 

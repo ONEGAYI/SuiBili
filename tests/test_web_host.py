@@ -1,0 +1,87 @@
+"""Run CLI and service in temporary homes without sending account requests."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+
+
+def cli(path, mode):
+    return subprocess.run(
+        [sys.executable, "-I", "-m", "suibili", "desk", mode],
+        cwd=path,
+        env={**os.environ, "SUIBILI_HOME": str(path), "PYTHONUTF8": "1"},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=25,
+    )
+
+
+def config(home, port):
+    (home / "config.toml").write_text(f'[review]\nmode="web"\nport={port}\n', encoding="utf8")
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_web_rejects_taken_port_without_opening_a_different_one(tmp_path):
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        config(tmp_path, occupied.getsockname()[1])
+        result = cli(tmp_path, "web")
+        assert result.returncode == 1
+        assert json.loads(result.stdout) == {"error": "WEB_PORT_IN_USE"}
+        assert not (tmp_path / "session.dpapi").exists()
+
+
+def test_web_is_reused_only_by_its_owner_and_protocol(tmp_path):
+    from suibili.web import host
+
+    port = free_port()
+    config(tmp_path, port)
+    expected = f"http://127.0.0.1:{port}/"
+    other = tmp_path / "another-home"
+    other.mkdir()
+    config(other, port)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            results = list(pool.map(lambda _: cli(tmp_path, "web"), range(2)))
+            assert all(r.returncode == 0 for r in results), [(r.stdout, r.stderr) for r in results]
+            assert all(json.loads(r.stdout)["url"] == expected for r in results)
+            assert host.running_url(tmp_path) == expected
+            assert host.running_url(other) is None
+            with httpx.Client(trust_env=False) as client:
+                assert client.get(expected).status_code == 200
+                assert client.post(expected + "api/auth.status", json={}).status_code == 403
+            assert json.loads(cli(other, "web").stdout) == {"error": "WEB_PORT_IN_USE"}
+            assert host.running_url(tmp_path) == expected
+            assert not (tmp_path / "session.dpapi").exists()
+        finally:
+            stopped = cli(tmp_path, "web-stop")
+        assert stopped.returncode == 0
+        assert host.running_url(tmp_path) is None
+
+
+def test_handoff_respects_selected_frontend(tmp_path, monkeypatch):
+    from suibili import desktop
+    from suibili.web import host
+
+    config(tmp_path, 21178)
+    monkeypatch.setattr(host, "ensure_running", lambda: {"url": "http://127.0.0.1:21178/"})
+    monkeypatch.setattr(desktop, "probe", lambda: {"ready": True})
+    monkeypatch.setattr(
+        desktop.subprocess,
+        "Popen",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected GUI")),
+    )
+    assert desktop.request_review("a" * 32, tmp_path) == "web"
+    monkeypatch.setattr(host, "ensure_running", lambda: {"error": "WEB_PORT_IN_USE"})
+    assert desktop.request_review("a" * 32, tmp_path) == "unavailable"
