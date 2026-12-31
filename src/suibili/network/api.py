@@ -228,7 +228,12 @@ class Api:
             content = await self._network._read(
                 url, params=None if route.signed else fields, cookies=cookies
             )
-            return _data(content, sent_ticket=bool(cookies), media_list=endpoint == "favorite_ids")
+            data = _data(content, sent_ticket=bool(cookies), media_list=endpoint == "favorite_ids")
+            # Like -101, an explicit negative nav result invalidates the
+            # credentials used by this reader. Malformed flags are not proof.
+            if endpoint == "profile" and self._on_expired and data.get("isLogin") is False:
+                raise SuiError("SESSION_EXPIRED")
+            return data
 
     async def cover(self, key: str, *, large: bool = False) -> bytes | None:
         """Fetch only anonymous archive images, never follow a CDN redirect."""

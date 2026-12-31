@@ -9,8 +9,10 @@ from test_favorite_folders import catalog as catalog
 from test_favorite_folders import delete, rename
 from test_favorite_operations import Fake, Inbox, Reviewer, request, setup_review
 from test_favorite_operations import box as box
+from test_mcp_policy import ACCOUNT, FAV, PROPOSE, call, enroll
+from test_mcp_policy import home as home
 
-from suibili import desktop, diagnostics, favorites, mcp_access
+from suibili import access_policy, desktop, diagnostics, favorites, mcp_access
 from suibili.auth.storage import Store
 from suibili.contracts import SuiError
 
@@ -78,6 +80,36 @@ async def test_ownership_on_lost_reply_and_no_cross_client_handoff(
             with pytest.raises(SuiError, match="ACCESS_DENIED"):
                 private()
     assert len(box.list_records()) == 3
+
+
+async def test_lost_proposal_and_history_match_doctor_client_marker(home, monkeypatch):
+    key = "a1b2c3d4e5" + "0" * 14 + "deadbeef"
+    with monkeypatch.context() as patch:
+        patch.setattr(access_policy, "_id", lambda: key)
+        service, client_id = await enroll(FAV, PROPOSE)
+    marker = (await call(service, "doctor"))["mcp_policy"]["client_marker"]
+    assert client_id == key and marker == "a1b2c3d4e5"
+    inbox = Inbox(home, ACCOUNT)
+    with diagnostics.mcp_call(), service.connection.call():
+        inbox.submit([request()])  # First response lost, so locate the pending record by host.
+    [pending] = inbox.list_records()
+    assert pending["client"] == f"客户端 · {marker}" and key not in str(pending)
+    inbox.advance(inbox.pending(pending["id"]), "pending", "rejected")
+    [history] = inbox.list_records()
+    assert history["client"] == pending["client"] and history["id"] == pending["id"]
+    assert (await call(service, "fav_status", plan_id=history["id"]))["status"] == "rejected"
+
+
+def test_unregistered_connections_keep_distinct_labels(box, origin):
+    actor, _ = origin
+    with diagnostics.mcp_call():
+        for suffix in ("1234abcd", "deaf5678"):
+            actor[0] = "connection-" + "0" * 24 + suffix
+            box.submit([request()])
+    assert {r["client"] for r in box.list_records()} == {
+        "未登记连接 · 1234ABCD",
+        "未登记连接 · DEAF5678",
+    }
 
 
 class Destinations(Fake):

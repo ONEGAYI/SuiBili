@@ -21,6 +21,7 @@ from .storage import Credentials, Store
 
 _CHECK_INTERVAL = 12 * 3600
 _POLL_INTERVAL = 2
+_UNREAD = object()  # An older session actually read from disk may have session_id=None.
 _REFRESH_KEY = b"""-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDLgd2OAkcGVtoE3ThUREbio0Eg
 Uc/prcajMKXvkCKFCWhJYJcLkcM2DKKcSeFpD/j6Boy538YXnR6VhcuUJOhH2x71
@@ -111,7 +112,7 @@ class Session:
         self.transport = transport
         # The operation-scoped reader also remembers the login generation. An
         # identical ticket after an explicit re-login is still a new session.
-        self._reader_id: str | None = None
+        self._reader_id = _UNREAD
 
     async def login(
         self,
@@ -212,16 +213,20 @@ class Session:
         if not self._store.path.exists():
             return
         with self._store.locked():
-            if not self._store.path.exists():
-                return
-            state = self._store.load()
-            if self._matches(state, expected_ticket) and not state.expired:
-                state.expire()
-                self._store.save(state)
+            self._expire_locked(expected_ticket, self._reader_id)
 
-    def _matches(self, state: Credentials, expected_ticket: str) -> bool:
+    def _expire_locked(self, expected_ticket: str, generation) -> None:
+        if not self._store.path.exists():
+            return
+        state = self._store.load()
+        if self._matches(state, expected_ticket, generation) and not state.expired:
+            state.expire()
+            self._store.save(state)
+
+    @staticmethod
+    def _matches(state: Credentials, expected_ticket: str, generation) -> bool:
         return state.ticket == expected_ticket and (
-            not self._reader_id or self._reader_id == state.session_id
+            generation is _UNREAD or generation == state.session_id
         )
 
     async def note_space(
@@ -235,7 +240,9 @@ class Session:
             if not self._store.path.exists():  # Logout won the race before lock acquisition.
                 raise SuiError("SESSION_BUSY")
             state = self._store.load()
-            if expected_ticket is not None and not self._matches(state, expected_ticket):
+            if expected_ticket is not None and not self._matches(
+                state, expected_ticket, self._reader_id
+            ):
                 raise SuiError("SESSION_BUSY")
             if state.expired:
                 raise SuiError("SESSION_EXPIRED")
@@ -307,7 +314,14 @@ class Session:
                 raise SuiError("SESSION_BUSY")
             if session_id is not None and state.session_id != session_id:
                 raise SuiError("SESSION_BUSY")
-            yield state.cookies()
+            try:
+                yield state.cookies()
+            except SuiError as exc:
+                if exc.code == "SESSION_EXPIRED":
+                    # The execution may use a newer ticket than the preview.
+                    # Reuse our lease rather than acquiring a second session lock.
+                    self._expire_locked(state.ticket, state.session_id)
+                raise
 
     async def _check(self, state: Credentials) -> Credentials:
         cookies = state.cookies()

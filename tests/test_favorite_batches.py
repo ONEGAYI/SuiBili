@@ -445,6 +445,8 @@ async def test_already_done_missing_source_and_recovered_rows_are_disabled(servi
 )
 async def test_per_video_unavailability_never_masks_sibling_global_failure(library, code, expected):
     respond = library.respond
+    expired = []
+    library.expire_if_current = expired.append
 
     async def fail(req):
         if req.url.path.endswith("/view"):
@@ -463,6 +465,7 @@ async def test_per_video_unavailability_never_masks_sibling_global_failure(libra
     else:
         state = await view.open()
         assert state["rows"][0]["stale"] and not state["rows"][1].get("stale")
+    assert expired == (["fake"] if code == -101 else [])
     assert not library.posts
 
 

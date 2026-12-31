@@ -861,9 +861,10 @@ async def local_reviewer(enabled, confirm, *, request_id=None):
 
     def guard():
         current = store.load()
+        if current.expired:
+            raise SuiError("SESSION_EXPIRED")
         if (
-            current.expired
-            or current.note_space != space
+            current.note_space != space
             or current.session_id != session_id
             or (session_id is None and current.ticket != cookies["SESSDATA"])
         ):
@@ -872,14 +873,18 @@ async def local_reviewer(enabled, confirm, *, request_id=None):
     @contextmanager
     def lease(expected):
         with auth.favorite_lease(expected, session_id=session_id) as current:
-            if session_id is None and current["SESSDATA"] != cookies["SESSDATA"]:
-                raise SuiError("SESSION_BUSY")
+            if session_id is None:
+                # Legacy readers have no epoch to pass into favorite_lease.
+                # Recheck both the missing epoch and ticket now the lock is held.
+                guard()
             network = Network()
+            # The lease retires rejected credentials under the lock already
+            # held across preflight, mutation and readback. Never take it twice.
             yield Api(network, current), Writer(network, current)
 
     return Reviewer(
         Inbox(home, space),
-        Api(Network(), cookies),
+        Api(Network(), cookies, on_expired=auth.expire_if_current),
         lease,
         enabled=enabled,
         confirm=confirm,
