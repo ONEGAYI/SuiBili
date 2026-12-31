@@ -157,6 +157,13 @@ async def test_full_approval_uses_folder_indexes(
     monkeypatch.setattr(Store, "_seal", staticmethod(lambda path, raw: path.write_bytes(raw)))
     monkeypatch.setattr(Store, "_unseal", staticmethod(lambda path: path.read_bytes()))
     changes, expected = _proposal(catalog)
+    positions = {
+        (fid, row["bvid"]): (fid, index // 20)
+        for fid, members in catalog.contents.items()
+        for index, row in enumerate(members)
+    }
+    pages = {positions[c["source"], c["bvid"]] for c in changes if "bvid" in c}
+    cleanup_pages = {positions[c["source"], c["bvid"]] for c in changes if c["action"] == "cleanup"}
     calls, prompts, checks = Counter(), [], []
     catalog.respond = _transport(catalog, lag, full_directory, calls, checks)
     review = await catalog.reviewer(
@@ -165,6 +172,7 @@ async def test_full_approval_uses_folder_indexes(
     preview = await review.open()
     assert len(preview["rows"]) == 304 and not catalog.posts
     opened, details = calls.total(), calls["info"]
+    preview_pages = calls["list"]
     receipt = await review.execute(list(range(304)))
 
     reported = 0
@@ -189,9 +197,11 @@ async def test_full_approval_uses_folder_indexes(
     assert len(singles) == 10 and checks == singles
     assert calls["view"] == 0
     assert details == (0 if full_directory else len(RENAME))
-    # Stay within the synchronous baseline, and below the old 283 exact reads even with lag.
-    executed = calls.total() - opened
-    assert executed < 283 if lag else executed <= 245
+    # The former baseline refreshed only cleanup pages. Charge each newly
+    # required validity check once; all other reads retain the old budget.
+    assert calls["list"] - preview_pages == len(pages)
+    comparable = calls.total() - opened - len(pages - cleanup_pages)
+    assert comparable < 283 if lag else comparable <= 245
     assert receipt["status"] == "applied"
     assert receipt["results"] == ["applied"] * 304
     assert (calls["move"], calls["batch-del"], calls["deal"]) == (29, 10, 3)
