@@ -7,10 +7,10 @@ from collections import Counter
 from threading import Lock
 
 from suibili.contracts import SuiError
-from suibili.favorite_folders import CheckedFolder, Stale
+from suibili.favorite_folders import CheckedFolder
+from suibili.favorite_review import Review, blocked
 from suibili.favorites import local_reviewer
 
-from .live import Feed, duration
 from .window import shell
 
 
@@ -34,6 +34,14 @@ def _video_confirmation(items):
         text += f"从「{label}」({fid}) 移出 {n} 条\n"
     if len(by_source) > 5:
         text += f"另有 {len(by_source) - 5} 个来源夹，详见审批台。\n"
+    destinations = Counter(r.change.target for r in items if r.change.target is not None)
+    for fid, n in list(destinations.items())[:5]:
+        name, attr, _ = next(r.folders[fid] for r in items if r.change.target == fid)
+        label = "".join(c for c in name if c.isprintable())[:30]
+        visibility = "私密" if attr & 1 else "公开"
+        text += f"加入「{label}」({fid}) · {visibility} · {n} 条\n"
+    if len(destinations) > 5:
+        text += f"另有 {len(destinations) - 5} 个目标夹，详见审批台。\n"
     if any(r.change.action in ("remove", "cleanup") for r in items):
         text += "移除后不保证可以恢复。\n"
     preview = "  ".join(r.change.bvid for r in items[:6])
@@ -89,13 +97,37 @@ def native_confirmation(window, items):
     import win32con
     import win32gui
 
-    result = win32gui.MessageBox(
-        window.native.Handle.ToInt64(),
-        confirmation_text(items),
-        "SuiBili · 修改真实收藏",
-        win32con.MB_YESNO | win32con.MB_ICONWARNING | win32con.MB_DEFBUTTON2,
+    def ask(text, caption):
+        return (
+            win32gui.MessageBox(
+                window.native.Handle.ToInt64(),
+                text,
+                "SuiBili · " + caption,
+                win32con.MB_YESNO | win32con.MB_ICONWARNING | win32con.MB_DEFBUTTON2,
+            )
+            == win32con.IDYES
+        )
+
+    if not ask(confirmation_text(items), "修改真实收藏"):
+        return False
+    outgoing = Counter(
+        item.change.source for item in items if item.change.action in {"move", "remove", "cleanup"}
     )
-    return result == win32con.IDYES
+    for item in items:
+        if item.change.action != "delete_folder":
+            continue
+        f, fid = item.folder, item.change.source
+        title = "".join(c for c in f.title if c.isprintable())
+        visibility = "私密" if f.attr & 1 else "公开"
+        text = (
+            f"删除「{title}」？\n夹号 {fid} · {visibility}\n"
+            f"目前 {f.count} 条，先移出 {outgoing[fid]} 条，预计剩余 {f.count - outgoing[fid]} 条。\n"
+            "将删除整个收藏夹及所有剩余收藏关系，不删除视频作品。"
+            "搜索和筛选不改变删除范围。\n选择“否”将取消本批全部写入。"
+        )
+        if not ask(text, "单独确认删除收藏夹"):
+            return False
+    return True
 
 
 def approval_window(checker=None, *, enabled=False, request_id=None):
@@ -103,28 +135,23 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
     if request_id:
         title = "SuiBili  ·  收藏审批台 / " + request_id[:8].upper()
     win = shell(title)
-    images = Feed()
+    editable = enabled is True or bool(request_id)
     guard = Lock()
+    decision = Lock()
     closed = False
-    loaded = None
-    edit = 0
-    deciding = False
+    view = None
 
-    def blocked(code):
+    def failure(code):
         plan = checker.plan if checker and checker.plan else {}
-        return {
-            "status": "blocked",
-            "code": code,
-            "canReject": bool(plan),
-            "canReload": code in {"RATE_LIMITED", "SESSION_BUSY"},
-            "id": plan.get("id"),
-        }
+        if view:
+            view.state = None
+        return blocked(code, plan.get("id"), can_reject=bool(plan))
 
     def proposal():
-        nonlocal checker, loaded
+        nonlocal checker, view
         with guard:
-            if loaded:
-                return loaded
+            if closed:
+                return {"status": "empty"}
             try:
                 if checker is None:
                     checker = asyncio.run(
@@ -134,121 +161,73 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                             request_id=request_id,
                         )
                     )
+                if view is None:
+                    view = Review(checker, editable=editable)
                 if closed:
+                    view.close()
                     return {"status": "empty"}
-                result = asyncio.run(checker.open())
-                if result["status"] == "pending":
-                    images.keys.clear()
-                    images.plan_id = result.get("id")
-                    for row, item in zip(result["rows"], checker.checked, strict=True):
-                        if isinstance(item, Stale):
-                            item = item.original
-                            if item is None:
-                                continue
-                        if isinstance(item, CheckedFolder):
-                            for m in item.members:
-                                images.keys[m.image_id] = m.cover_key
-                        else:
-                            images.keys[row["bvid"]] = item.cover_key
-                            row["time"] = duration(item.duration)
-                    result["edit"] = edit
-                    loaded = result
-                return result
+                return asyncio.run(view.open())
             except SuiError as exc:
-                return blocked(exc.code)
+                return failure(exc.code)
             except Exception:
-                return {"status": "blocked", "code": "BAD_RESPONSE", "canReject": False}
+                return blocked("BAD_RESPONSE")
+
+    def covers(ids):
+        if closed or not view:
+            return {}
+        return view.images.covers(ids)
 
     def folder_contents(index, page, query):
         # Search the frozen local snapshot. Never accept IDs or URLs from the webview.
         with guard:
-            if (
-                closed
-                or checker is None
-                or type(index) is not int
-                or not 0 <= index < len(checker.checked)
-                or type(page) is not int
-                or page < 0
-                or not isinstance(query, str)
-            ):
+            if closed or not view:
                 raise ValueError("INVALID_REQUEST")
-            item = checker.checked[index]
-            if isinstance(item, Stale):
-                item = item.original
-            if not isinstance(item, CheckedFolder) or item.change.action != "delete_folder":
-                raise ValueError("INVALID_REQUEST")
-            hits = item.members
-            term = query.strip().casefold()
-            if term:
-                hits = [m for m in hits if term in f"{m.title} {m.uploader} {m.label}".casefold()]
-            size = 12
-            return dict(
-                total=len(hits),
-                pages=(len(hits) + size - 1) // size,
-                items=[
-                    dict(
-                        id=m.image_id,
-                        title=m.title,
-                        uploader=m.uploader,
-                        label=m.label,
-                        invalid=m.invalid,
-                        time=duration(m.duration),
-                    )
-                    for m in hits[page * size : (page + 1) * size]
-                ],
-            )
+            return view.folder_contents(index, page, query)
 
     def save_selection(indices, serial):
         """Local draft only. WebView callbacks can arrive out of order."""
-        nonlocal edit
         with guard:
-            if (
-                closed
-                or not loaded
-                or loaded["status"] != "pending"
-                or type(serial) is not int
-                or serial <= edit
-            ):
+            if closed or not view:
                 return False
-            edit = serial
             try:
-                loaded["selected"] = checker.save_selection(indices)
-                loaded["edit"] = serial
-                return True
+                return view.save_selection(indices, serial)
             except SuiError:
                 return False
 
-    def decide(indices=None):
-        nonlocal loaded, deciding
+    def revise(indices, action, target):
         with guard:
-            if closed or checker is None:
-                return {"status": "blocked", "code": "SESSION_BUSY"}
-            deciding = True
+            if closed or not view:
+                return blocked("SESSION_BUSY")
+            try:
+                return asyncio.run(view.revise(indices, action, target))
+            except SuiError as exc:
+                return failure(exc.code)
+            except Exception:
+                return failure("BAD_RESPONSE")
+
+    def decide(indices=None):
+        with guard, decision:
+            if closed or not view:
+                return blocked("SESSION_BUSY")
             try:
                 if indices is None:
-                    loaded = checker.reject()
-                elif loaded and loaded["status"] == "pending":
-                    receipt = asyncio.run(checker.execute(indices))
-                    if receipt["status"] == "pending" and not checker.checked:
-                        loaded = None
-                        return blocked(receipt["error"])
-                    if receipt["status"] != "pending":
-                        loaded = receipt
-                    else:
-                        loaded["selected"] = sorted(indices)
+                    view.state = checker.reject()
                 else:
-                    raise SuiError("ACCESS_DENIED")
+                    receipt = asyncio.run(checker.execute(view.selection(indices)))
+                    if receipt["status"] == "pending":
+                        if not checker.checked:
+                            return failure(receipt["error"])
+                    else:
+                        view.state = receipt
+                return view.state
             except SuiError as exc:
-                loaded = None
-                return blocked(exc.code)
+                return failure(exc.code)
             except Exception:
-                loaded = {
+                view.state = {
                     "status": "blocked",
                     "code": "请重新打开核对台或回查提案状态，勿自动重试。",
                 }
-            finally:
-                deciding = False
-            return loaded
+                return view.state
 
     def execute(indices):
         if not isinstance(indices, list):
@@ -260,20 +239,22 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
 
     def closing():
         nonlocal closed
+        if not decision.acquire(blocking=False):
+            # Never wait on the native dialog thread or cancel an accepted batch.
+            return False
         closed = True
-        images.stopped.set()
-        if loaded and not deciding:
-            # Let the current local save finish. Never await a native dialog.
-            with guard:
-                pass
-        if checker is not None:
-            checker.cancel()
-        # During a write wait for the journal; cancellation stops the next group.
-        return not deciding
+        decision.release()
+        if view is not None:
+            if view.state:
+                # A local draft save in progress may complete before the window exits.
+                with guard:
+                    pass
+            view.close()
+        return True
 
-    win.expose(proposal, decline, save_selection, images.covers, folder_contents)
-    if enabled or request_id:
-        win.expose(execute)
+    win.expose(proposal, decline, save_selection, covers, folder_contents)
+    if editable:
+        win.expose(execute, revise)
     win.events.closing += closing
     return win
 

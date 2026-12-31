@@ -3,32 +3,80 @@
 import asyncio
 import sys
 import time
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from anyio.from_thread import start_blocking_portal
 from test_desktop import isolated
 from test_window import Driver
 
 pytestmark = pytest.mark.skipif(not isolated(), reason="private Win32 desktop required")
 
 
-async def client(home, key=None, *, items=None):
+# The child process has no network access to Bilibili or need for a second UI.
+# Fake only its transport and Web launch, leaving permission/ownership checks intact.
+_STDIO = """
+import httpx
+from suibili import server
+from suibili.web import host
+
+async def offline(self, req):
+    assert req.method == "GET"
+    if req.url.path.endswith("/nav"):
+        data = dict(mid=20, isLogin=True)
+    else:
+        assert req.url.path.endswith("/list-all")
+        rows = [dict(id=fid, title=str(fid), mid=20, attr=3 if fid % 2 else 2, media_count=0)
+                for fid in (11, 99, 100, 101, 102, 103)]
+        data = dict(list=rows, count=len(rows))
+    return httpx.Response(200, json=dict(code=0, data=data))
+
+httpx.AsyncHTTPTransport.handle_async_request = offline
+host.ensure_running = lambda: {"url": "http://127.0.0.1:18765"}
+server.serve(frozenset({"favorites", "favorites_private", "favorite_proposals"}))
+"""
+
+
+@asynccontextmanager
+async def connection(home):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-B", "-m", "suibili", "mcp", "--access", "favorites,favorite_proposals"],
+        args=["-B", "-c", _STDIO],
         env={"SUIBILI_HOME": str(home), "PYTHONUTF8": "1"},
     )
     async with stdio_client(params) as (rd, wr), ClientSession(rd, wr) as c:
         await c.initialize()
         names = {t.name for t in (await c.list_tools()).tools if t.name.startswith("bili_fav_")}
         assert names == {"bili_fav_status", "bili_fav_propose", "bili_fav_open"}
+        yield c
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    """An unregistered MCP caller can only inspect receipts on the issuing connection."""
+    from suibili.auth.storage import Credentials, Store
+
+    assert isolated()
+    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
+    Store(tmp_path).save(
+        Credentials(
+            ticket="unit-test",
+            csrf="fake-csrf",
+            refresh_token="test",
+            checked_at=time.time(),
+            note_space="account-" + "a" * 32,
+        )
+    )
+
+    def call(key=None, *, items=None):
         if key:
-            return (await c.call_tool("bili_fav_status", {"plan_id": key})).structuredContent
+            return portal.call(c.call_tool, "bili_fav_status", {"plan_id": key}).structuredContent
         items = items or [
             {
                 "source": 11,
@@ -38,40 +86,34 @@ async def client(home, key=None, *, items=None):
             }
             for i in range(4)
         ]
-        reply = (
-            await c.call_tool("bili_fav_propose", {"changes": items, "open_review": False})
+        reply = portal.call(
+            c.call_tool, "bili_fav_propose", {"changes": items, "open_review": False}
         ).structuredContent
         assert reply["status"] == "pending"
         assert "deadline" not in reply and "selected" not in reply
         return reply["id"]
 
+    with (
+        start_blocking_portal() as portal,
+        portal.wrap_async_context_manager(connection(tmp_path)) as c,
+    ):
+        yield call
 
-def test_local_only_approval(tmp_path, monkeypatch):
+
+def test_local_only_approval(client, monkeypatch):
     import webview
     import win32con
     import win32gui
 
     from suibili import favorites
-    from suibili.auth.storage import Credentials, Store
     from suibili.desktop import live
     from suibili.desktop.approval import approval_window
     from suibili.network import Network
 
     assert isolated()
-    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
-    store = Store(tmp_path)
-    store.save(
-        Credentials(
-            ticket="unit-test",
-            csrf="fake-csrf",
-            refresh_token="test",
-            checked_at=time.time(),
-            note_space="account-" + "a" * 32,
-        )
-    )
-    key = asyncio.run(client(tmp_path))
-    second = asyncio.run(client(tmp_path))
-    assert key != second and asyncio.run(client(tmp_path, key))["status"] == "pending"
+    key = client()
+    second = client()
+    assert key != second and client(key)["status"] == "pending"
     calls = []
     images = []
 
@@ -235,9 +277,9 @@ def test_local_only_approval(tmp_path, monkeypatch):
             assert d.js(loaded) and len(images) == 1
             assert not d.js("document.body.innerText.includes('写入已关闭')")
             d.shot("cleanup-receipt")
-            receipt = asyncio.run(client(tmp_path, key))
+            receipt = client(key)
             assert receipt["results"] == ["applied", "skipped", "applied", "stale"]
-            assert asyncio.run(client(tmp_path, second))["status"] == "pending"
+            assert client(second)["status"] == "pending"
         except Exception as e:
             errors.append(e)
         finally:
@@ -385,14 +427,13 @@ def test_mixed_drag_in_readonly():
 
 
 @pytest.mark.parametrize("mode", ["delete", "rename", "tabs"])
-def test_folder_actions(tmp_path, monkeypatch, mode):
+def test_folder_actions(client, monkeypatch, mode):
     """Real stdio handoff and native desk, with a fake account and offline network only."""
     import webview
     import win32con
     import win32gui
 
     from suibili import favorites
-    from suibili.auth.storage import Credentials, Store
     from suibili.desktop import live
     from suibili.desktop.approval import approval_window
     from suibili.network import Network
@@ -400,16 +441,6 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
     assert isolated()
     tabs = mode == "tabs"
     delete = mode == "delete"
-    monkeypatch.setenv("SUIBILI_HOME", str(tmp_path))
-    Store(tmp_path).save(
-        Credentials(
-            ticket="unit-test",
-            csrf="fake-csrf",
-            refresh_token="fake",
-            checked_at=time.time(),
-            note_space="account-" + "a" * 32,
-        )
-    )
     rows = [
         ("旧版剪辑素材", "镜头与调色", 43, "片段已整理到短片库，归并旧收藏。"),
         ("旅行备忘", "城市漫游", 0, "不再使用的旧清单。"),
@@ -437,9 +468,10 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
             dict(source=102, reason="旧清单已备份。", action="delete_folder"),
             dict(source=103, reason="已转到新目录。", action="delete_folder"),
         ]
-    key = asyncio.run(client(tmp_path, items=proposals))
+    key = client(items=proposals)
     posts = []
     decisions = []
+    confirmations = []
     limited = {"list"} if delete else set()
 
     def transport(req):
@@ -519,6 +551,13 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
 
     def confirm(hwnd, text, caption, flags):
         assert hwnd and flags & win32con.MB_DEFBUTTON2
+        if "单独确认删除收藏夹" in caption:
+            expected = 102 if tabs or len(confirmations) % 2 else 100
+            title, _, count, _ = rows[expected - 100]
+            assert title in text and f"夹号 {expected}" in text and "公开" in text
+            assert f"剩余 {count} 条" in text and "不删除视频作品" in text
+            confirmations.append(expected)
+            return win32con.IDYES
         assert "旧版剪辑素材" in text and "设计参考" in text and "旅行备忘" not in text
         if tabs:
             assert "删除" in text and "重命名" in text and "镜头与调色" in text
@@ -578,7 +617,8 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
                 d.click("#execute")
                 d.wait("document.querySelector('#outcome')?.dataset.status==='applied'")
                 assert len(decisions) == 2 and posts == ["edit", "del"]
-                assert asyncio.run(client(tmp_path, key))["results"] == [
+                assert confirmations == [102]
+                assert client(key)["results"] == [
                     "applied",
                     "skipped",
                     "applied",
@@ -657,8 +697,9 @@ def test_folder_actions(tmp_path, monkeypatch, mode):
             d.wait("document.querySelector('#outcome')?.dataset.status==='applied'")
             assert posts == (["del"] if delete else ["edit", "edit"])
             assert len(decisions) == (3 if delete else 2)
+            assert confirmations == ([100, 102, 100, 102] if delete else [])
             d.shot("folders-" + mode + "-receipt")
-            assert asyncio.run(client(tmp_path, key))["results"] == [
+            assert client(key)["results"] == [
                 "applied",
                 "skipped",
                 "applied",
