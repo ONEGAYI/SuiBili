@@ -10,7 +10,7 @@ export type Method='move'|'copy'
 export type VideoRow={
   bvid:string;title:string;uploader:string;time?:string;action:Method|'add'|'remove'|'cleanup'
   source:Folder|null;target:Folder|null;reason:string;invalid:number|null
-  original?:{action:VideoRow['action'];source?:number|null;target?:number|null}
+  original?:{action:VideoRow['action'];source?:string|null;target?:string|null}
 }
 export type Row=(VideoRow|FolderAction)&{stale?:string}
 export type State={
@@ -30,7 +30,7 @@ export interface Bridge extends FolderReader {
   proposal():Promise<State>
   decline():Promise<State>
   save_selection(ids:number[],serial:number):Promise<boolean>
-  revise?(indices:number[],action:Method|null,target:number|null):Promise<State>
+  revise?(indices:number[],action:Method|null,target:string|null):Promise<State>
   execute?(indices:number[],confirmedDeletions?:number[]):Promise<State>
   status?():Promise<State>
   reconcile?():Promise<State>
@@ -39,6 +39,26 @@ export interface Bridge extends FolderReader {
 export const tabKey=(row:Row)=>'bvid' in row && row.target?row.action+'-'+row.target.id:row.action
 export const dangerous=(row:Row)=>['delete_folder','remove','cleanup'].includes(row.action)
 export const editable=(row:Row)=>!row.stale && ['add','move','copy'].includes(row.action)
+
+export function destination(target:Target){
+  return target.title+'（'+(target.visibility?target.visibility+' · ':'')+target.id+'）'
+}
+
+export function suggested(row:Row,targets:Target[]){
+  if(!('bvid' in row) || !row.original)return null
+  const {action,target}=row.original
+  if(action===row.action && (target??null)===(row.target?.id??null))return null
+  const before=targets.find(t=>t.id===target)
+  return labels[action]+(target?'到 '+(before?destination(before):'收藏夹 '+target):'')
+}
+
+export function revisionPreview(videos:VideoRow[],options:Target[],action:Method|null,value:string){
+  // Folder IDs can exceed Number.MAX_SAFE_INTEGER. The option, preview and request share one ID.
+  const next=options.find(t=>t.id===value)
+  const target=next?.id??null
+  const changed=videos.filter(v=>(action && action!==v.action) || (target && target!==v.target?.id)).length
+  return {target,changed,next}
+}
 
 // Keep every index anchored to the original plan, even when grouping by an edited destination.
 export function byDestination(rows:Row[]){

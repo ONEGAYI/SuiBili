@@ -6,8 +6,8 @@ import { matchVideos, type FolderEntry, type SavedVideo, type Video } from './mo
 import { Blank, codeOf, Find, Issue, Modal } from './Shared'
 
 type Page<T>={items:T[];next_cursor?:string|null;partial_error?:string;busy?:boolean}
-type Shelf={directory:Page<FolderEntry>;pages:Record<number,Page<Video>>}
-const directory=0,all=-1
+type Shelf={directory:Page<FolderEntry>;pages:Record<string,Page<Video>>}
+const directory='directory',all='all'
 const title=(folder:FolderEntry)=>folder.title||'未命名收藏夹'
 const privacy=(f:FolderEntry)=>f.visibility==='public'?'公开':f.visibility==='private'?'私密':'公开性未知'
 
@@ -30,7 +30,7 @@ export function Library(){
   const [term,search]=useState('')
   const [invalid,filter]=useState(false)
   const [detail,show]=useState<SavedVideo>()
-  const reading=useRef(new Set<number>())
+  const reading=useRef(new Set<string>())
   const {items:entries}=shelf.directory
   const listing=target===directory
   const folder=entries.find(f=>f.media_id===target)
@@ -42,7 +42,7 @@ export function Library(){
   const error=page?.partial_error
   const reset=error==='INVALID_CURSOR'
 
-  async function read(id:number,again=false){
+  async function read(id:string,again=false){
     if(reading.current.has(id))return
     reading.current.add(id)
     const isDirectory=id===directory
@@ -64,10 +64,10 @@ export function Library(){
     }finally{reading.current.delete(id)}
   }
   useEffect(()=>{void read(directory)},[])
-  function enter(id:number){
+  function enter(id:string){
     if(target===id)return
     open(id);search('');filter(false);window.scrollTo(0,0)
-    if(id>0&&!shelf.pages[id])void read(id)
+    if(id!==directory&&id!==all&&!shelf.pages[id])void read(id)
   }
   return <>
     <div className="m-tools">

@@ -8,7 +8,7 @@ from threading import Lock
 
 from suibili.contracts import SuiError
 from suibili.favorite_folders import CheckedFolder
-from suibili.favorite_review import Review, blocked
+from suibili.favorite_review import Review, blocked, display_receipt
 from suibili.favorites import local_reviewer
 
 from .window import shell
@@ -211,14 +211,14 @@ def approval_window(checker=None, *, enabled=False, request_id=None):
                 return blocked("SESSION_BUSY")
             try:
                 if indices is None:
-                    view.state = checker.reject()
+                    view.state = display_receipt(checker.reject())
                 else:
                     receipt = asyncio.run(checker.execute(view.selection(indices)))
                     if receipt["status"] == "pending":
                         if not checker.checked:
                             return failure(receipt["error"])
                     else:
-                        view.state = receipt
+                        view.state = display_receipt(receipt)
                 return view.state
             except SuiError as exc:
                 return failure(exc.code)

@@ -137,3 +137,52 @@ async def test_library_cursor_reports_more_without_an_extra_read(browser, monkey
     response = await client.post("/api/library.list", headers=HEADERS, json={})
     assert response.json() == {"items": [], "next_cursor": "page-two", "has_more": True}
     result.assert_awaited_once()
+
+
+async def test_library_preserves_adjacent_folder_ids_and_parses_only_decimal_targets(
+    browser, monkeypatch
+):
+    client, _, _ = browser
+    ids = [2**53, 2**53 + 1, 2**63 - 1]
+    items = [{"media_id": fid, "media_count": 3} for fid in ids]
+    listing = AsyncMock(return_value={"items": items})
+    monkeypatch.setattr("suibili.app.list_videos", listing)
+
+    async def library(**data):
+        return await client.post("/api/library.list", headers=HEADERS, json=data)
+
+    page = (await library()).json()
+    assert page["items"] == [{"media_id": str(fid), "media_count": 3} for fid in ids]
+    assert [row["media_id"] for row in items] == ids
+    listing.return_value = {"items": [{"bvid": "BV1234567890", "duration_sec": 60}]}
+    for target in [*ids, *map(str, ids)]:
+        response = await library(target=target, cursor="page-two")
+        assert response.status_code == 200
+        assert response.json()["items"][0]["duration_sec"] == 60
+        listing.assert_awaited_with(
+            source="favorites", target=int(target), cursor="page-two", limit=40
+        )
+    listing.reset_mock()
+    for target in (
+        "",
+        "0",
+        "01",
+        "+1",
+        "-1",
+        "1.0",
+        "1e2",
+        " 1",
+        "1\n",
+        "１２",
+        "1_2",
+        str(2**63),
+        "1" * 100,
+        2**63,
+        0,
+        -1,
+        True,
+        1.0,
+        [],
+    ):
+        assert (await library(target=target)).json() == {"error": "INVALID_REQUEST"}
+    listing.assert_not_called()

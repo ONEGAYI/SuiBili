@@ -129,7 +129,7 @@ async def test_owner_retargets_public_proposal_without_disclosing_private_destin
         status = await call("auth.status")
         assert status["trusted"] and status["logged_in"]
         headers["X-SuiBili-Session"] = status["session_id"]
-        assert len((await call("library.list"))["items"]) == 3
+        assert [r["media_id"] for r in (await call("library.list"))["items"]] == ["11", "22", "33"]
         with mcp_access.override(frozenset({"favorites", "favorite_proposals"})):
             agent = server.make_server()
 
@@ -175,7 +175,8 @@ async def test_owner_retargets_public_proposal_without_disclosing_private_destin
             assert "synthetic-session" not in str(outcome)
             history = (await call("review.list"))["items"]
             record = next(row for row in history if row["id"] == plan)
-            assert record["items"][0]["target"] == 33
+            assert record["items"][0]["target"] == "33"
+            assert record["items"][0]["original"]["target"] == "22"
             await call("review.clear")
             assert not (await call("review.list"))["items"]
             assert platform.writes == [33]

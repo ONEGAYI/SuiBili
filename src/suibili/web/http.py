@@ -16,6 +16,7 @@ from starlette.routing import Route
 from suibili import app as service
 from suibili import diagnostics, preferences
 from suibili.contracts import SuiError
+from suibili.favorite_review import folder_id
 
 _BOOTSTRAP = {"auth.status", "auth.start", "auth.poll", "auth.cancel"}
 _ACCOUNT = {"auth.logout", "auth.revoke"}
@@ -81,15 +82,15 @@ def _document(template: str) -> HTMLResponse:
 
 async def _library(data: dict) -> dict:
     target, cursor = data.get("target"), data.get("cursor")
-    if (
-        data.keys() - {"target", "cursor"}
-        or (target is not None and (type(target) is not int or not 0 < target < 2**63))
-        or (cursor is not None and not isinstance(cursor, str))
-    ):
+    if data.keys() - {"target", "cursor"} or (cursor is not None and not isinstance(cursor, str)):
         raise SuiError("INVALID_REQUEST")
+    if target is not None:
+        target = folder_id(target)
     result = await service.list_videos(source="favorites", target=target, cursor=cursor, limit=40)
     if "items" in result:
-        result["has_more"] = bool(result.get("next_cursor"))
+        result = {**result, "has_more": bool(result.get("next_cursor"))}
+        if target is None:
+            result["items"] = [{**row, "media_id": str(row["media_id"])} for row in result["items"]]
     return result
 
 

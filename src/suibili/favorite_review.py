@@ -1,5 +1,7 @@
 """A single checked review, shared by the native and browser adapters."""
 
+import re
+
 from .contracts import SuiError
 from .desktop.live import Feed, duration
 from .favorite_folders import CheckedFolder, Stale, require
@@ -30,6 +32,33 @@ def indices(values, size):
     require(all(type(i) is int and 0 <= i < size for i in values))
     require(len(set(values)) == len(values))
     return sorted(values)
+
+
+def folder_id(value: object) -> int:
+    """JavaScript passes decimal text; native Python callers may still pass integers."""
+    if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value):
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise SuiError("INVALID_REQUEST")
+    return value
+
+
+def _display_change(change):
+    # Never rewrite the engine's numeric snapshot or the MCP projection.
+    row = dict(change)
+    for field in ("source", "target"):
+        if type(row.get(field)) is int:
+            row[field] = str(row[field])
+    if row.get("original"):
+        row["original"] = _display_change(row["original"])
+    return row
+
+
+def display_receipt(receipt):
+    result = dict(receipt)
+    if "items" in result:
+        result["items"] = [_display_change(item) for item in result["items"]]
+    return result
 
 
 def _original(item):
@@ -91,9 +120,9 @@ class Review:
         self.images.close()
         self.images = Feed()
         if result["status"] != "pending":
-            self.state = result
+            self.state = display_receipt(result)
             return
-        rows = result["rows"]
+        rows = [_display_change(row) for row in result["rows"]]
         targets = await _targets(self.checker, rows) if self.editable else []
         self.images.plan_id = result.get("id")
         for row, checked in zip(rows, self.checker.checked, strict=True):
@@ -104,7 +133,7 @@ class Review:
             elif item is not None:
                 self.images.keys[row["bvid"]] = item.cover_key
                 row["time"] = duration(item.duration)
-        self.state = {**result, "edit": self.edit, "targets": targets}
+        self.state = {**result, "rows": rows, "edit": self.edit, "targets": targets}
 
     def _pending(self):
         if not self.state or self.state["status"] != "pending":
@@ -127,9 +156,8 @@ class Review:
         require(chosen and (action is not None or target is not None))
         require(action in (None, "copy", "move"))
         if target is not None:
-            require(
-                type(target) is int and any(t["id"] == str(target) for t in self.state["targets"])
-            )
+            target = folder_id(target)
+            require(any(t["id"] == str(target) for t in self.state["targets"]))
         # A network failure can occur after a revision was persisted.
         # Never approve from the preceding screen, even if the client retries.
         self.state = None

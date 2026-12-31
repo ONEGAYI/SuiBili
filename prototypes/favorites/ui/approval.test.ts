@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  byDestination, editOptions, impact, restored, reviewReply, saveInOrder, webBridge,
+  byDestination, editOptions, impact, restored, reviewReply, revisionPreview, saveInOrder, suggested, webBridge,
   type Row, type VideoRow, type State,
 } from './src/approvalModel.ts'
 import { change } from './src/selection.ts'
@@ -51,6 +51,30 @@ test('调整不能转成删除，排除来源、待删夹、同一 BV 的重复�
   assert.deepEqual(editOptions(rows,[3,4,5],targets).indices,[])
 })
 
+test('超过安全整数范围的相邻夹号在调整预览、原建议、实际去向及 Web 请求中不合并',async()=>{
+  const low='9007199254740992',high='9007199254740993'
+  const targets=[low,high].map(id=>({id,title:'同名夹',visibility:'私密'}))
+  const row:VideoRow={...video,target:{...folder(10),id:low},original:{action:'move',source:'3',target:low}}
+  const preview=revisionPreview([row],targets,null,high)
+  assert.equal(preview.target,high)
+  assert.equal(preview.next?.id,high)
+  assert.equal(preview.changed,1)
+  assert.equal(suggested(row,targets),null)
+  const revised={...row,target:{...row.target!,id:high}}
+  assert.equal(suggested(revised,targets),'移动到 同名夹（私密 · '+low+'）')
+  assert.equal(revisionPreview([revised],targets,null,high).changed,0)
+  assert.equal(byDestination([row,revised]).size,2)
+  const bridge=webBridge('plan',async<T>(action:string,data:object={})=>{
+    if(action==='review.open')return {status:'pending',review_id:'first',rows:[row]} as T
+    assert.equal(action,'review.revise')
+    assert.deepEqual(JSON.parse(JSON.stringify(data)),{review_id:'first',indices:[0],target:high})
+    return {status:'pending',review_id:'second',rows:[revised]} as T
+  })
+  await bridge.proposal()
+  const result=await bridge.revise!([0],null,preview.target)
+  assert.equal((result.rows![0] as VideoRow).target?.id,high)
+})
+
 test('删夹逐夹显示完整影响，复制、未勾选和过时项不扣减，筛选不影响范围',()=>{
   const rows:Row[]=[deleted,{...deleted,source:folder(4),count:2},video,
     {...video,bvid:'BV0000000001',action:'copy'}, {...video,bvid:'BV0000000002',action:'remove',target:null},
@@ -97,13 +121,13 @@ test('Web 桥在修订后替换快照；确认绑定逐夹下标，失联后只�
   const proposal:State=await bridge.proposal()
   assert.equal(proposal.status,'pending')
   assert.ok(await bridge.save_selection([0,2],4))
-  await bridge.revise!([0],'copy',12)
+  await bridge.revise!([0],'copy','12')
   await assert.rejects(bridge.execute!([0,2],[2]))
   assert.equal((await bridge.status!()).status,'running')
   assert.deepEqual(calls,[
     ['review.open',{id:'plan-id'}],
     ['review.select',{review_id:'old',indices:[0,2],serial:4}],
-    ['review.revise',{review_id:'saved',indices:[0],action:'copy',target:12}],
+    ['review.revise',{review_id:'saved',indices:[0],action:'copy',target:'12'}],
     ['review.execute',{review_id:'new',indices:[0,2],confirmed_deletions:[2]}],
     ['review.status',{review_id:'new'}],
   ])

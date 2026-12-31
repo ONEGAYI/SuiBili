@@ -11,10 +11,10 @@ import { usePicker } from './usePicker'
 import { change } from './selection'
 import { api as post } from './management/api'
 import {
-  byDestination, dangerous, editable, impact, labels, restored, reviewReply, saveInOrder, tabKey, webBridge,
+  byDestination, dangerous, editable, impact, labels, restored, reviewReply, saveInOrder, suggested, tabKey, webBridge,
   type Bridge, type Folder, type ReviewOp, type Row, type State,
 } from './approvalModel'
-import { Confirmation, DeclineDialog, ReviseDialog, suggested } from './ApprovalDialogs'
+import { Confirmation, DeclineDialog, ReviseDialog } from './ApprovalDialogs'
 import './approval.css'
 
 const results:Record<string,string>={
