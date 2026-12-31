@@ -10,7 +10,7 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from . import diagnostics, mcp_access
+from . import access_policy, diagnostics, mcp_access
 from .auth.storage import Store
 from .contracts import SuiError
 from .favorite_folders import FolderChange, FolderId, Reason, require
@@ -379,8 +379,11 @@ class Inbox:
                 if "completed_at" in p:
                     record["completed_at"] = p["completed_at"]
                 if actor := p.get("actor"):
-                    label = "客户端" if actor.startswith("client-") else "未登记连接"
-                    record["client"] = f"{label} · {actor[-8:].upper()}"
+                    if actor.startswith("client-"):
+                        marker = access_policy.client_marker(actor.removeprefix("client-"))
+                        record["client"] = f"客户端 · {marker}"
+                    else:
+                        record["client"] = f"未登记连接 · {actor[-8:].upper()}"
                 records.append(record)
             return records
 
