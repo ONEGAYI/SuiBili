@@ -354,7 +354,7 @@ def video_outcome(change, folders, observed):
     return "uncertain"
 
 
-async def recover_readback(api, plan, changes, results, check):
+async def recover_readback(api, plan, changes, results, checkpoint):
     """Read only unresolved routes against the durable confirmation, never a new proposal."""
     mid = plan["mid"]
     reads = VideoReads(api, mid, {}, single=True)
@@ -363,7 +363,6 @@ async def recover_readback(api, plan, changes, results, check):
     for i, result in enumerate(results):
         if result != "uncertain":
             continue
-        check()
         change = changes[i]
         if not isinstance(change, FolderChange):
             videos.append(i)
@@ -373,13 +372,18 @@ async def recover_readback(api, plan, changes, results, check):
         item = CheckedFolder(change, Folder(*identity[:6]))
         if change.action == "delete_folder":
             deletes[i] = item
-        elif await read_rename(api, mid, item) == "applied":
-            results[i] = "applied"
+        else:
+            checkpoint()
+            if await read_rename(api, mid, item) == "applied":
+                results[i] = "applied"
+                checkpoint()
     if deletes:
+        checkpoint()
         verified = await read_deletions(api, mid, list(deletes.values()))
         for i, ok in zip(deletes, verified, strict=True):
             if ok:
                 results[i] = "applied"
+        checkpoint()
 
     async def verify(i):
         identity = plan["selection"][str(i)]
@@ -387,4 +391,6 @@ async def recover_readback(api, plan, changes, results, check):
         actual = await reads.membership(identity[0], changes[i])
         results[i] = video_outcome(changes[i], folders, actual)
 
-    await parallel(videos, verify, check)
+    # parallel calls this before each wave and after gathering it, including
+    # successful siblings of an error, before propagating the first rejection.
+    await parallel(videos, verify, checkpoint)

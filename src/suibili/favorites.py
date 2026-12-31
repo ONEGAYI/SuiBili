@@ -540,22 +540,38 @@ class Reviewer:
     async def reconcile(self, proposal_id: str) -> dict:
         """Owner-initiated recovery. The writer and native confirmation are not involved."""
         self._authorize()
-        with self.inbox.execution():
-            p = self.inbox.unresolved(proposal_id)
-            if not p:
-                return self.inbox.status(proposal_id)
-            results = p["results"].copy()
-            changes = _CHANGES.validate_python(p["changes"])
-            try:
-                async with self.api.pool():
-                    require(owner(await self.api.get("profile")) == p["mid"])
-                    await recover_readback(self.api, p, changes, results, self._check)
-            finally:
-                # Keep facts established before another read failed or was rate limited.
-                self._authorize()
-                if results != p["results"]:
-                    self.inbox.record_readback(p, results)
-            return self.inbox.status(proposal_id)
+        inbox = self.inbox
+        with inbox.execution():
+            p = inbox.unresolved(proposal_id)
+            if p:
+                await self._verify_unresolved(inbox, p)
+            receipt = inbox.status(proposal_id)
+        self._authorize()
+        return receipt
+
+    async def _verify_unresolved(self, inbox, plan):
+        results = plan["results"].copy()
+        changes = _CHANGES.validate_python(plan["changes"])
+
+        def save_verified():
+            # Persist only verified transitions in the original account and
+            # confirmation revision. Expiry revokes delivery, not this evidence.
+            if results != plan["results"]:
+                inbox.record_readback(plan, results)
+                plan["results"] = results.copy()
+
+        def checkpoint():
+            save_verified()
+            self._authorize()
+
+        try:
+            async with self.api.pool():
+                require(owner(await self.api.get("profile")) == plan["mid"])
+                await recover_readback(self.api, plan, changes, results, checkpoint)
+        except asyncio.CancelledError:
+            # A cancelled gather may skip the usual end-of-wave checkpoint.
+            save_verified()
+            raise
 
     async def execute(self, selection, *, accepted: Callable[[dict], None] | None = None):
         if diagnostics.is_mcp() or not self.confirm:
