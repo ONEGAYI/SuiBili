@@ -41,7 +41,7 @@ if ($LASTEXITCODE) { throw "请先修复审批台依赖" }
 在**运行 Agent 的 Linux 环境**中准备 Python 3.11+ 和 uv。浏览器须能直达该环境的 `127.0.0.1`；这不是连接远程服务器的方案。默认使用本机密钥，如需 Secret Service 请先看下方「数据与入口设置」。首次安装可用以下命令。已下载的 wheel 可以用本机文件路径替换链接：
 
 ```sh
-uv tool install --python 3.13 https://github.com/ONEGAYI/SuiBili/releases/download/v1.0.0/suibili-1.0.0-py3-none-any.whl &&
+uv tool install --python 3.13 https://github.com/ONEGAYI/SuiBili/releases/download/v1.0.1/suibili-1.0.1-py3-none-any.whl &&
 bin=$(uv tool dir --bin) &&
 "$bin/suibili" --version &&
 "$bin/suibili" doctor &&

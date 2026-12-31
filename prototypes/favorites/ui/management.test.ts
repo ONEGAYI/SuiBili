@@ -171,10 +171,33 @@ test('硬限制不上传，移除读取收藏同时收回关联权限，不自�
   assert.equal(client.grants.length,4)
 })
 
+test('四份没有核实依据的旧回执不占待办，也不提供反复核实入口',()=>{
+  const receipts:Proposal[]=Array.from({length:15},(_,i)=>({
+    id:String(i+1).padStart(32,'0'),created_at:0,items:[],
+    status:i<3?'uncertain':i===3?'partial':'applied',results:[i<4?'uncertain':'applied'],
+  }))
+  assert.equal(receipts.filter(pendingReview).length,0)
+  assert.equal(receipts.filter(needsCheck).length,0)
+  assert.ok(matchReview(receipts[0],receipts[0].id))
+  assert.ok(matchReview(receipts[0],'结果未知'))
+  assert.equal(matchReview(receipts[0],'待核实'),false)
+})
+
 const record:Proposal={id:'abcdefgh-1234',status:'partial',client:'同名终端-X',created_at:1735689600,results:['copied','uncertain'],items:[
   {action:'move',source:'1',target:'2',bvid:'BV1',reason:'整理课件',original:{action:'copy',source:'1',target:'3'}},
   {action:'delete_folder',source:'4'},
 ]}
+test('是否可核实由原单执行记录决定，不能按时间、来源或显示明细猜测',()=>{
+  const legacy:Proposal={...record,reconciliation:'unavailable'}
+  const recoverable:Proposal={...record,client:undefined,created_at:0,reconciliation:'available'}
+  assert.equal(pendingReview(legacy),false)
+  assert.equal(needsCheck(legacy),false)
+  assert.equal(needsCheck(recoverable),true)
+  assert.equal(pendingReview(recoverable),true)
+  assert.equal(pendingReview({...legacy,status:'running'}),true)
+  assert.equal(pendingReview({...legacy,status:'pending'}),true)
+})
+
 test('按完整编号、来源和内容找回原单；复制与原定移动、未定项分别表述',()=>{
   for(const query of ['abcdefgh-1234','终端-x','整理课件','BV1','删除收藏夹','3'])assert.ok(matchReview(record,query))
   assert.equal(matchReview(record,'未匹配'),false)

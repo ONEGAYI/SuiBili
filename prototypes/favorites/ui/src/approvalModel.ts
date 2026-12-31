@@ -1,4 +1,5 @@
 import type { FolderAction, FolderReader } from './FolderActions'
+import type { ReceiptState } from './management/model'
 
 export const labels={
   move:'移动',copy:'复制',add:'加入',remove:'移除',cleanup:'清理失效',
@@ -13,9 +14,9 @@ export type VideoRow={
   original?:{action:VideoRow['action'];source?:string|null;target?:string|null}
 }
 export type Row=(VideoRow|FolderAction)&{stale?:string}
-export type State={
-  status:string;code?:string;error?:string;canReject?:boolean;id?:string;rows?:Row[];selected?:number[];edit?:number
-  enabled?:boolean;interactive?:boolean;results?:string[];canReload?:boolean;targets?:Target[];review_id?:string
+export type State=ReceiptState&{
+  code?:string;error?:string;canReject?:boolean;id?:string;rows?:Row[];selected?:number[];edit?:number
+  enabled?:boolean;interactive?:boolean;canReload?:boolean;targets?:Target[];review_id?:string
 }
 export type ReviewOp='open'|'decision'|'status'|'reconcile'|'revise'
 export function reviewReply(kind:ReviewOp,res:State):State|undefined{

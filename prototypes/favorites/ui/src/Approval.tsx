@@ -10,6 +10,7 @@ import { SelectionBar, Tick } from './Shared'
 import { usePicker } from './usePicker'
 import { change } from './selection'
 import { api as post } from './management/api'
+import { noReadback, reconciliation } from './management/model'
 import {
   byDestination, dangerous, editable, impact, labels, restored, reviewReply, saveInOrder, suggested, tabKey, webBridge,
   type Bridge, type Folder, type ReviewOp, type Row, type State,
@@ -237,7 +238,7 @@ export function Approval({bridge,onBack}:{bridge?:Bridge;onBack?:()=>void}={}){
     <ChevronLeft size={19}/>{!narrow && '审批中心'}
   </button>
   const risk=!!(removals||deletions.length)
-  const uncertain=state?.status==='uncertain'||state?.results?.includes('uncertain') && state.status==='partial'
+  const readback=state&&reconciliation(state)
   const remaining=deletions.reduce((sum,d)=>sum+(d.remaining??0),0)
   const code=state?.code || state?.error
   function entry({row,id,i}:typeof visible[number]){
@@ -378,7 +379,7 @@ export function Approval({bridge,onBack}:{bridge?:Bridge;onBack?:()=>void}={}){
       </SelectionBar>:<div className="intro" id="outcome" role="status" data-status={state?.status}>
         {state?.status==='applied'
           ? <><CircleCheck size={18}/>已核实 {applied} 项{skipped?'，跳过 '+skipped+' 项':''}{stale?'，建议过时 '+stale+' 项':''}</>
-          : !state?'正在读取视频和收藏夹…':state.status==='blocked' && code && problems[code]?
+          : !state?'正在读取视频和收藏夹…':readback==='unavailable'?'旧版回执 · 结果未知':state.status==='blocked' && code && problems[code]?
             problems[code]:results[state.status]??'请返回查看提案状态。'}
         {code && !problems[code] && <span>{code}</span>}
       </div>}
@@ -387,7 +388,9 @@ export function Approval({bridge,onBack}:{bridge?:Bridge;onBack?:()=>void}={}){
         {!!rows.length && !visible.length && <div className="empty">{tab==='selected'&&!query?(pending?'还没有勾选项目':'没有已核实项目'):'没有匹配的项目'}</div>}
         {byGroup?mobileGroups():visible.map(entry)}
         {picker.rect && <div className="marquee" style={picker.rect}/>}
-        {!rows.length && state?.results && web && <div className="review-empty">返回审批中心，按提案编号查看逐项明细。</div>}
+        {!rows.length && state?.results && web && <div className="review-empty">
+          {readback==='unavailable'?noReadback:'返回审批中心，按提案编号查看逐项明细。'}
+        </div>}
       </div>
       <footer>
         {narrow && pending?<button className="review-link" onClick={()=>switchTo('selected')} disabled={busy}>
@@ -400,7 +403,7 @@ export function Approval({bridge,onBack}:{bridge?:Bridge;onBack?:()=>void}={}){
         {(pending||state?.canReject)&&<button id="decline" className="quiet" disabled={busy || (pending && !settled)}
           onClick={()=>web?open('decline'):decline()}>拒绝提案</button>}
         {state?.canReload&&<button id="retry-load" className="primary" disabled={busy} onClick={()=>run(api.proposal)}>重新核对</button>}
-        {uncertain && api.reconcile && <button id="reconcile" className="primary" disabled={busy}
+        {readback==='available' && api.reconcile && <button id="reconcile" className="primary" disabled={busy}
           onClick={()=>run(api.reconcile!,'reconcile')}>核对结果</button>}
         {state?.status==='unknown'&&api.status&&<button id="retry-status" className="primary" disabled={busy}
           onClick={()=>run(api.status!,'status')}>查询状态</button>}

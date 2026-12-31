@@ -38,8 +38,11 @@ export type Change={
   action:string;source?:string|null;target?:string|null;source_name?:string;target_name?:string
   bvid?:string;title?:string;new_title?:string;reason?:string;result?:string;original?:Change
 }
-export type Proposal={
-  id:string;client?:string;status:string;created_at:number;completed_at?:number
+export type ReceiptState={
+  status:string;results?:string[];items?:Change[];reconciliation?:'available'|'unavailable'
+}
+export type Proposal=ReceiptState&{
+  id:string;client?:string;created_at:number;completed_at?:number
   items:Change[];results:string[]
 }
 
@@ -54,9 +57,25 @@ export const outcomes:Record<string,string>={
   applied:'已核实',copied:'仅完成复制',stale:'已过时',not_sent:'未发送',skipped:'未选中',uncertain:'待核实',failed:'未成功'
 }
 
-export function needsCheck(p:Proposal){
-  return p.status==='uncertain' || (!['pending','running'].includes(p.status) &&
-    (p.results.includes('uncertain') || p.items.some(i=>i.result==='uncertain')))
+export function reconciliation(p:ReceiptState){
+  if(p.status==='pending'||p.status==='running')return
+  if(p.reconciliation)return p.reconciliation
+  // Older list responses carry only status and display rows.
+  if(p.status==='uncertain'||p.results?.includes('uncertain')||p.items?.some(i=>i.result==='uncertain')){
+    return p.items?.length===0?'unavailable':'available'
+  }
+}
+
+export const noReadback='旧版未保存核实所需的执行记录，无法判断当时是否生效。请查看当前收藏，不要重复提交。'
+
+export function needsCheck(p:ReceiptState){
+  return reconciliation(p)==='available'
+}
+
+export function reviewLabel(p:Proposal){
+  const mode=reconciliation(p)
+  if(mode)return mode==='available'?'待核实':'结果未知'
+  return statuses[p.status]||'状态未知'
 }
 
 export function pendingReview(p:Proposal){
@@ -80,7 +99,8 @@ export function matchReview(p:Proposal,query:string){
   const term=query.trim().toLowerCase()
   if(!term)return true
   const includes=(...values:(string|undefined)[])=>values.join(' ').toLowerCase().includes(term)
-  return includes(p.id,p.client,dateTime(p.created_at),p.completed_at?dateTime(p.completed_at):'',statuses[p.status]) ||
+  return includes(p.id,p.client,dateTime(p.created_at),p.completed_at?dateTime(p.completed_at):'',reviewLabel(p),
+    reconciliation(p)==='unavailable'?'旧版回执':'') ||
     p.items.some(row=>includes(row.bvid,row.title,row.reason,describeChange(row),row.original && describeChange(row.original)))
 }
 
