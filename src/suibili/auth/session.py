@@ -20,6 +20,7 @@ from suibili.contracts import AuthTransport, SuiError
 from .storage import Credentials, Store
 
 _CHECK_INTERVAL = 12 * 3600
+_POLL_INTERVAL = 2
 _REFRESH_KEY = b"""-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDLgd2OAkcGVtoE3ThUREbio0Eg
 Uc/prcajMKXvkCKFCWhJYJcLkcM2DKKcSeFpD/j6Boy538YXnR6VhcuUJOhH2x71
@@ -108,6 +109,9 @@ class Session:
     def __init__(self, home: Path, transport: AuthTransport):
         self._store = Store(home)
         self.transport = transport
+        # The operation-scoped reader also remembers the login generation. An
+        # identical ticket after an explicit re-login is still a new session.
+        self._reader_id: str | None = None
 
     async def login(
         self,
@@ -116,24 +120,29 @@ class Session:
         timeout: float = 180,
         on_scanned: Callable[[], None] | None = None,
     ) -> None:
-        """Only the local CLI receives the QR URL, once; do not persist pending keys."""
+        """Explicit local CLI login. Never persist a pending QR challenge."""
+        if diagnostics.is_mcp():
+            raise SuiError("ACCESS_DENIED")
         if not math.isfinite(timeout) or timeout <= 0:
             raise SuiError("LOGIN_TIMEOUT")
         with self._store.locked():
+            self._store.prepare_login()
             try:
                 async with asyncio.timeout(timeout):
-                    state = await self._scan(show, on_scanned)
-                    if not await self._valid(state, bind_space=True):
-                        raise SuiError("LOGIN_FAILED")
+                    state, mid = await self.scan(show, on_scanned)
             except TimeoutError:
                 raise SuiError("LOGIN_TIMEOUT") from None
+            state.note_space = self._store.partition(mid)
             self._store.save(state)
 
-    async def _scan(
+    async def scan(
         self,
         show: Callable[[str], None],
         on_scanned: Callable[[], None] | None,
-    ) -> Credentials:
+    ) -> tuple[Credentials, int]:
+        """An uncommitted candidate. Web must still compare the original session under lock."""
+        if diagnostics.is_mcp():
+            raise SuiError("ACCESS_DENIED")
         data = _payload(await self.transport.request("GET", "qr_start"), "LOGIN_FAILED")
         url, key = _scan_target(data)
         diagnostics.stage("qr_display")
@@ -147,15 +156,19 @@ class Session:
                 on_scanned = None
             match status:
                 case 86101 | 86090:
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(_POLL_INTERVAL)
                 case 86038:
                     raise SuiError("LOGIN_EXPIRED")
                 case 0:
-                    return _credentials(response, data, "LOGIN_FAILED")
+                    state = _credentials(response, data, "LOGIN_FAILED")
+                    mid = await self.verified_mid(state)
+                    if mid is None:
+                        raise SuiError("LOGIN_FAILED")
+                    return state, mid
                 case _:
                     raise SuiError("LOGIN_FAILED")
 
-    async def _valid(self, state: Credentials, *, bind_space: bool = False) -> bool:
+    async def verified_mid(self, state: Credentials) -> int | None:
         try:
             response = await self.transport.request(
                 "GET", "profile", cookies={"SESSDATA": state.ticket}
@@ -163,29 +176,35 @@ class Session:
             data = _payload(response, "AUTH_RESPONSE_INVALID")
         except SuiError as exc:
             if exc.code == "SESSION_EXPIRED":
-                return False
+                return None
             raise
         if not isinstance(data.get("isLogin"), bool):
             raise SuiError("AUTH_RESPONSE_INVALID", reason="PROFILE_FLAG_INVALID")
+        if not data["isLogin"]:
+            return None
         mid = data.get("mid")
-        if data["isLogin"] and bind_space and type(mid) is int and mid > 0:
-            state.note_space = self._store.partition(mid)
-        return data["isLogin"]
+        if type(mid) is not int or mid <= 0:
+            raise SuiError("AUTH_RESPONSE_INVALID")
+        if state.note_space and self._store.partition(mid) != state.note_space:
+            raise SuiError("AUTH_RESPONSE_INVALID")
+        return mid
 
     async def status(self, *, verify: bool = False) -> dict[str, bool | None]:
         if not self._store.path.exists():
             return {"logged_in": False, "remote_valid": None}
+        if not verify:
+            return {"logged_in": not self._store.load().expired, "remote_valid": None}
         with self._store.locked():
             state = self._store.load()
-            remote = None
-            if verify:
-                remote = not state.expired and await self._valid(state)
-                if not remote and not state.expired:
-                    state.expired = True
-                    self._store.save(state)
+            remote = not state.expired and await self.verified_mid(state) is not None
+            if not remote and not state.expired:
+                state.expire()
+                self._store.save(state)
             return {"logged_in": not state.expired, "remote_valid": remote}
 
     def logout(self) -> None:
+        if diagnostics.is_mcp():
+            raise SuiError("ACCESS_DENIED")
         self._store.clear()
 
     def expire_if_current(self, expected_ticket: str) -> None:
@@ -196,9 +215,14 @@ class Session:
             if not self._store.path.exists():
                 return
             state = self._store.load()
-            if state.ticket == expected_ticket and not state.expired:
-                state.expired = True
+            if self._matches(state, expected_ticket) and not state.expired:
+                state.expire()
                 self._store.save(state)
+
+    def _matches(self, state: Credentials, expected_ticket: str) -> bool:
+        return state.ticket == expected_ticket and (
+            not self._reader_id or self._reader_id == state.session_id
+        )
 
     async def note_space(
         self, *, allow_lookup: bool = False, expected_ticket: str | None = None
@@ -206,57 +230,82 @@ class Session:
         """Only a verified reader's scope; offline reads never validate or rotate remotely."""
         if not self._store.path.exists():
             raise SuiError("SESSION_BUSY" if expected_ticket is not None else "LOGIN_REQUIRED")
-        with self._store.locked():
+
+        def read() -> Credentials:
             if not self._store.path.exists():  # Logout won the race before lock acquisition.
                 raise SuiError("SESSION_BUSY")
             state = self._store.load()
-            if expected_ticket is not None and state.ticket != expected_ticket:
+            if expected_ticket is not None and not self._matches(state, expected_ticket):
                 raise SuiError("SESSION_BUSY")
             if state.expired:
                 raise SuiError("SESSION_EXPIRED")
-            if state.note_space is None:
+            return state
+
+        try:
+            with self._store.locked():
+                state = read()
+                if state.note_space:
+                    return state.note_space
                 if allow_lookup is not True:
                     raise SuiError("LOGIN_REQUIRED")
-                if not await self._valid(state, bind_space=True):
-                    state.expired = True
+                mid = await self.verified_mid(state)
+                if mid is None:
+                    state.expire()
                     self._store.save(state)
                     raise SuiError("SESSION_EXPIRED")
-                if state.note_space is None:
-                    raise SuiError("AUTH_RESPONSE_INVALID")
+                state.note_space = self._store.partition(mid)
                 self._store.save(state)
+                return state.note_space
+        except SuiError as exc:
+            if exc.code != "SESSION_BUSY" or allow_lookup is True:
+                raise
+            # A favorite execution holds the write lease throughout. An already
+            # bound, atomic snapshot remains readable for status-only requests.
+            state = read()
+            if not state.note_space:
+                raise
             return state.note_space
 
     async def cookies(self, *, refresh: bool = True) -> dict[str, str]:
-        """Only the local CLI may rotate or confirm a pending session."""
+        """MCP reads never initiate rotation or confirmation."""
         if not self._store.path.exists():
             return {}
+        if not refresh or diagnostics.is_mcp():
+            state = self._store.load()
+            if state.expired:
+                raise SuiError("SESSION_EXPIRED")
+            self._reader_id = state.session_id
+            return {"SESSDATA": state.ticket}
         with self._store.locked():
             state = self._store.load()
             if state.expired:
                 raise SuiError("SESSION_EXPIRED")
-            if not refresh:
-                return {"SESSDATA": state.ticket}
             try:
                 if state.pending_confirmation:
                     await self._confirm(state)
-                if not 0 <= time() - state.checked_at < _CHECK_INTERVAL:
+                elif not 0 <= time() - state.checked_at < _CHECK_INTERVAL:
                     state = await self._check(state)
             except SuiError as exc:
                 if exc.code == "SESSION_EXPIRED":
                     state = self._store.load()
-                    state.expired = True
+                    state.expire()
                     self._store.save(state)
                 raise
+            self._reader_id = state.session_id
             return {"SESSDATA": state.ticket}
 
     @contextmanager
-    def favorite_lease(self, expected_space: str):
+    def favorite_lease(self, expected_space: str, *, session_id: str | None = None):
         """Only after a local user decision. Hold the session lock through verification."""
         if diagnostics.is_mcp():
             raise SuiError("ACCESS_DENIED")
         with self._store.locked():
+            if not self._store.path.exists():
+                raise SuiError("SESSION_BUSY")
             state = self._store.load()
             if not expected_space or state.expired or state.note_space != expected_space:
+                raise SuiError("SESSION_BUSY")
+            if session_id is not None and state.session_id != session_id:
                 raise SuiError("SESSION_BUSY")
             yield state.cookies()
 
@@ -292,6 +341,7 @@ class Session:
         data = _payload(rotated, "REFRESH_FAILED")
         updated = _credentials(rotated, data, "REFRESH_FAILED")
         updated.note_space = state.note_space
+        updated.session_id = state.session_id
         # Commit the new session before invalidating the old token. Retain only
         # the encrypted confirmation task if interrupted between the two calls.
         updated.pending_confirmation = state.refresh_token
